@@ -1,0 +1,65 @@
+package com.example.a3ddemoproject.wallpaper
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.content.res.AssetManager
+
+/**
+ * Which pack is live, plus any values tuned on the device.
+ *
+ * The app writes here and the wallpaper service listens, so changing the pack or a
+ * slider takes effect on the home screen without re-applying the wallpaper.
+ */
+class WallpaperStore(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    private val assets: AssetManager = context.applicationContext.assets
+
+    var selectedPackId: String
+        get() = prefs.getString(KEY_SELECTED, null)
+            ?: WallpaperPacks.firstId(assets)
+        set(value) = prefs.edit().putString(KEY_SELECTED, value).apply()
+
+    /** The pack's shipped config with the device's tuned values merged over it. */
+    fun configFor(packId: String): WallpaperConfig {
+        val shipped = shippedConfigFor(packId)
+        val override = prefs.getString(overrideKey(packId), null) ?: return shipped
+        return WallpaperConfig.parse(override, shipped)
+    }
+
+    /** The pack's shipped config, ignoring anything tuned on the device. */
+    fun shippedConfigFor(packId: String): WallpaperConfig =
+        WallpaperConfig.forPack(assets, packId)
+
+    fun hasOverride(packId: String): Boolean = prefs.contains(overrideKey(packId))
+
+    fun saveOverride(packId: String, config: WallpaperConfig) {
+        prefs.edit().putString(overrideKey(packId), config.toJson().toString()).apply()
+    }
+
+    fun clearOverride(packId: String) {
+        prefs.edit().remove(overrideKey(packId)).apply()
+    }
+
+    fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    private fun overrideKey(packId: String) = "$KEY_OVERRIDE_PREFIX$packId"
+
+    companion object {
+        private const val NAME = "depth_wallpaper"
+        const val KEY_SELECTED = "selected_pack"
+        private const val KEY_OVERRIDE_PREFIX = "config_"
+
+        /** True for any key the wallpaper service should reload on. */
+        fun affectsWallpaper(key: String?): Boolean =
+            key == KEY_SELECTED || (key?.startsWith(KEY_OVERRIDE_PREFIX) == true)
+    }
+}
