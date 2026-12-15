@@ -1,6 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use(::load)
+    }
+}
+
+fun localConfigValue(key: String): String {
+    val raw = localProps.getProperty(key, "").trim()
+    val escaped = raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
 }
 
 android {
@@ -17,6 +32,10 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "SUPABASE_URL", localConfigValue("SUPABASE_URL"))
+        buildConfigField("String", "SUPABASE_ANON_KEY", localConfigValue("SUPABASE_ANON_KEY"))
+        buildConfigField("String", "SUPPORT_WEBSITE_URL", localConfigValue("SUPPORT_WEBSITE_URL"))
     }
 
     buildTypes {
@@ -32,6 +51,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">3Ddemoproject</string>
-    <string name="wallpaper_label">Depth Wallpaper</string>
-    <string name="wallpaper_author">3Ddemoproject</string>
-    <string name="wallpaper_description">A 3D depth wallpaper that moves as you tilt your phone.</string>
+    <string name="app_name">Auradepth</string>
+    <string name="wallpaper_label">Auradepth Wallpaper</string>
+    <string name="wallpaper_author">Auradepth</string>
+    <string name="wallpaper_description">Auradepth 3D parallax wallpapers that move as you tilt your phone.</string>
     <string name="set_wallpaper">Set as live wallpaper</string>
 </resources>

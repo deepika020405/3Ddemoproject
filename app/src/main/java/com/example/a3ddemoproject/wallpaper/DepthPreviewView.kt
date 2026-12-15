@@ -119,6 +119,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
     }
 
     init {
+        setSecure(true)
         setEGLContextClientVersion(2)
         setRenderer(PreviewRenderer())
         renderMode = RENDERMODE_CONTINUOUSLY

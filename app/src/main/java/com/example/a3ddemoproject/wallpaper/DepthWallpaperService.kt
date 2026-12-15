@@ -11,6 +11,14 @@ import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
+import com.example.a3ddemoproject.auth.AuthResult
+import com.example.a3ddemoproject.auth.AuthStore
+import com.example.a3ddemoproject.auth.SupabaseAuthClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * The live wallpaper. Renders the pack selected in the app with the shader shared
@@ -28,6 +36,10 @@ class DepthWallpaperService : WallpaperService() {
 
         private val motion = MotionController()
         private lateinit var store: WallpaperStore
+        private lateinit var authStore: AuthStore
+        private val authClient = SupabaseAuthClient()
+        private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private var lastSessionCheckMs = 0L
 
         private var packId = WallpaperPacks.FALLBACK_ID
 
@@ -61,9 +73,11 @@ class DepthWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             store = WallpaperStore(this@DepthWallpaperService)
+            authStore = AuthStore(this@DepthWallpaperService)
             loadSelection()
             store.registerListener(this)
             setTouchEventsEnabled(false)
+            verifyActiveAuthorization(forceCheck = true)
 
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             gyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -111,6 +125,7 @@ class DepthWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             super.onVisibilityChanged(visible)
             if (visible) {
+                verifyActiveAuthorization(forceCheck = false)
                 visibleSinceMs = SystemClock.elapsedRealtime()
                 lastGyroNanos = 0L
                 filteredGravitySeen = false
@@ -130,10 +145,46 @@ class DepthWallpaperService : WallpaperService() {
         override fun onDestroy() {
             sensorManager?.unregisterListener(this)
             if (this::store.isInitialized) store.unregisterListener(this)
+            serviceScope.cancel()
             renderThread?.shutdown()
             renderThread = null
             renderer = null
             super.onDestroy()
+        }
+
+        private fun verifyActiveAuthorization(forceCheck: Boolean) {
+            if (isPreview) return
+            val session = authStore.loadSession()
+            if (session == null) {
+                serviceScope.launch {
+                    WallpaperClearHelper.clearIfAuradepth(this@DepthWallpaperService)
+                }
+                return
+            }
+
+            val nowMs = SystemClock.elapsedRealtime()
+            if (!forceCheck && nowMs - lastSessionCheckMs < SESSION_CHECK_INTERVAL_MS) return
+            lastSessionCheckMs = nowMs
+
+            serviceScope.launch {
+                val result = authClient.verifyStoredSession(
+                    session = session,
+                    deviceId = authStore.deviceId(),
+                    deviceName = authStore.deviceName(),
+                )
+                when (result) {
+                    is AuthResult.Success -> {
+                        if (result.session != session) {
+                            authStore.saveSession(result.session)
+                        }
+                    }
+                    is AuthResult.DeviceLimitBlocked, is AuthResult.Error -> {
+                        authStore.clearSession()
+                        WallpaperClearHelper.clearIfAuradepth(this@DepthWallpaperService)
+                    }
+                    else -> Unit
+                }
+            }
         }
 
         // ---- Selection ----
@@ -270,5 +321,8 @@ class DepthWallpaperService : WallpaperService() {
 
         /** Per-event weight of the accelerometer low-pass, when there is no gravity sensor. */
         const val ACCEL_FILTER = 0.08f
+
+        /** Minimum gap between background Supabase checks while viewing the home screen. */
+        const val SESSION_CHECK_INTERVAL_MS = 30_000L
     }
 }
