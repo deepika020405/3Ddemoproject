@@ -32,6 +32,7 @@ data class RegisteredDevice(
     val deviceId: String,
     val deviceName: String,
     val lastSeenAt: String,
+    val isPrimary: Boolean = false,
 )
 
 /** One security activity row from `public.login_events`. */
@@ -196,8 +197,12 @@ object PkceHelper {
             .mapNotNull { part ->
                 val idx = part.indexOf('=')
                 if (idx <= 0) return@mapNotNull null
-                val key = URLDecoder.decode(part.substring(0, idx), Charsets.UTF_8.name())
-                val value = URLDecoder.decode(part.substring(idx + 1), Charsets.UTF_8.name())
+                val rawKey = part.substring(0, idx)
+                val rawValue = part.substring(idx + 1)
+                val key = runCatching { URLDecoder.decode(rawKey, Charsets.UTF_8.name()) }
+                    .getOrDefault(rawKey)
+                val value = runCatching { URLDecoder.decode(rawValue, Charsets.UTF_8.name()) }
+                    .getOrDefault(rawValue)
                 key to value
             }
             .toMap()
@@ -235,6 +240,7 @@ object ProfileParser {
                         deviceId = deviceId,
                         deviceName = obj.optString("device_name", "Android Device"),
                         lastSeenAt = obj.optString("last_seen_at", ""),
+                        isPrimary = obj.optBoolean("is_primary", false),
                     )
                 )
             }
@@ -260,6 +266,20 @@ object ProfileParser {
                 )
             }
         }
+    }
+
+    fun primaryDevice(devices: List<RegisteredDevice>): RegisteredDevice? =
+        devices.firstOrNull { it.isPrimary }
+
+    fun canRemoveDevice(
+        devices: List<RegisteredDevice>,
+        currentDeviceId: String,
+        target: RegisteredDevice,
+    ): Boolean {
+        val primary = primaryDevice(devices) ?: return false
+        return primary.deviceId == currentDeviceId &&
+            target.deviceId != currentDeviceId &&
+            !target.isPrimary
     }
 
     fun eventTitle(eventType: String): String = when (eventType) {

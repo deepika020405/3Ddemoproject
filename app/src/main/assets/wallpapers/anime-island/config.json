@@ -1,0 +1,27 @@
+{
+  "movement": 0.045,
+  "zoom": 1.09,
+  "smoothing": 0.1,
+  "autoSway": true,
+  "vertical": 0.2,
+  "sensitivity": 1.5,
+  "sheen": 0.5,
+  "glow": 0.1,
+  "fog": 0.5,
+  "rain": 0,
+  "surf": 0,
+  "sparkle": 0,
+  "leaves": 0,
+  "fireflies": 0,
+  "stars": 0,
+  "unlockZoom": 0.1,
+  "focusX": 0.5,
+  "focusY": 0.5,
+  "fit": "smart",
+  "subject": [
+    0.1,
+    0.2,
+    0.94,
+    0.72
+  ]
+}

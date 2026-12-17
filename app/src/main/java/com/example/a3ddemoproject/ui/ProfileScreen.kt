@@ -47,7 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.a3ddemoproject.BuildConfig
-import com.example.a3ddemoproject.auth.AuthResult
 import com.example.a3ddemoproject.auth.AuthSession
 import com.example.a3ddemoproject.auth.AuthValidator
 import com.example.a3ddemoproject.auth.LoginEvent
@@ -170,14 +169,18 @@ fun ProfileScreen(
                     busyDeviceRowId = device.id
                     statusMessage = null
                     scope.launch {
-                        val err = authClient.removeRegisteredDevice(session, device.id)
+                        val err = authClient.removeRegisteredDevice(
+                            session = session,
+                            callerDeviceId = currentDeviceId,
+                            rowId = device.id,
+                        )
                         busyDeviceRowId = null
                         if (err != null) {
                             isErrorStatus = true
                             statusMessage = err
                         } else {
                             isErrorStatus = false
-                            statusMessage = "Removed ${device.deviceName}."
+                            statusMessage = "Removed ${device.deviceName}. Its wallpaper will be cleared automatically."
                             refreshProfile()
                         }
                     }
@@ -190,22 +193,6 @@ fun ProfileScreen(
             )
 
             AccountActionsCard(
-                onSendPasswordReset = {
-                    statusMessage = null
-                    scope.launch {
-                        when (val res = authClient.sendPasswordReset(session.email)) {
-                            is AuthResult.Message -> {
-                                isErrorStatus = false
-                                statusMessage = res.text
-                            }
-                            is AuthResult.Error -> {
-                                isErrorStatus = true
-                                statusMessage = res.message
-                            }
-                            else -> Unit
-                        }
-                    }
-                },
                 supportUrl = BuildConfig.SUPPORT_WEBSITE_URL,
                 onOpenWebsite = { url ->
                     val opened = runCatching {
@@ -376,17 +363,36 @@ private fun DevicesCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
+                val primaryDevice = ProfileParser.primaryDevice(devices)
+                val isCurrentPhonePrimary = primaryDevice?.deviceId == currentDeviceId
+
+                Text(
+                    text = when {
+                        isCurrentPhonePrimary ->
+                            "This is your primary phone. Only this phone can remove other phones."
+                        primaryDevice != null ->
+                            "Managed by primary phone (${primaryDevice.deviceName})."
+                        else ->
+                            "Only the primary phone can remove other phones."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
                 devices.forEachIndexed { index, device ->
                     if (index > 0) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     }
                     val isCurrent = device.deviceId == currentDeviceId
+                    val canRemove = ProfileParser.canRemoveDevice(devices, currentDeviceId, device)
                     DeviceRow(
                         device = device,
                         isCurrent = isCurrent,
                         isBusy = busyDeviceRowId == device.id,
-                        onRemove = if (isCurrent) null else {
+                        onRemove = if (canRemove) {
                             { onRemoveDevice(device) }
+                        } else {
+                            null
                         },
                     )
                 }
@@ -420,7 +426,22 @@ private fun DeviceRow(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (device.isPrimary) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = "Primary",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 if (isCurrent) {
                     Surface(
                         shape = CircleShape,
@@ -537,7 +558,6 @@ private fun ActivityCard(
 
 @Composable
 private fun AccountActionsCard(
-    onSendPasswordReset: () -> Unit,
     supportUrl: String,
     onOpenWebsite: (String) -> Unit,
     onSignOut: () -> Unit,
@@ -562,16 +582,6 @@ private fun AccountActionsCard(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-
-            OutlinedButton(
-                onClick = onSendPasswordReset,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text("Send Password Reset Email")
-            }
 
             if (hasWebsite) {
                 OutlinedButton(

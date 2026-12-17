@@ -1,6 +1,7 @@
 package com.example.a3ddemoproject.auth
 
 import android.net.Uri
+import android.util.Log
 import com.example.a3ddemoproject.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,35 +50,51 @@ class SupabaseAuthClient(
 
         val queryParams = PkceHelper.parseUrlParams(callbackUri.encodedQuery)
         val fragmentParams = PkceHelper.parseUrlParams(callbackUri.encodedFragment)
+        logDebug(
+            "OAuth callback received: queryKeys=${queryParams.keys}, " +
+                "fragmentKeys=${fragmentParams.keys}, hasVerifier=${!codeVerifier.isNullOrBlank()}"
+        )
         val oauthError = queryParams["error_description"]
             ?: queryParams["error"]
             ?: fragmentParams["error_description"]
             ?: fragmentParams["error"]
         if (!oauthError.isNullOrBlank()) {
+            logError("OAuth provider error: $oauthError")
             return@withContext AuthResult.Error(oauthError)
         }
 
-        val authCode = queryParams["code"]
+        val authCode = queryParams["code"] ?: fragmentParams["code"]
         if (!authCode.isNullOrBlank()) {
             if (codeVerifier.isNullOrBlank()) {
-                return@withContext AuthResult.Error("Google sign-in expired. Please try again.")
+                logError("OAuth callback has code= but codeVerifier is missing.")
+                return@withContext AuthResult.Error(
+                    "Google sign-in session expired (missing PKCE verifier). Please try again."
+                )
             }
+            logDebug("Exchanging PKCE auth_code with Supabase...")
             val resp = postJson(
                 path = "/auth/v1/token?grant_type=pkce",
                 body = JSONObject()
                     .put("auth_code", authCode)
                     .put("code_verifier", codeVerifier),
                 bearerToken = null,
-            ) ?: return@withContext networkError()
+            ) ?: run {
+                logError("PKCE token exchange failed: network error")
+                return@withContext networkError()
+            }
 
             if (resp.code !in 200..299) {
-                return@withContext AuthResult.Error(
-                    AuthValidator.extractErrorMessage(resp.body, "Google sign-in failed.")
-                )
+                val msg = AuthValidator.extractErrorMessage(resp.body, "Google sign-in failed.")
+                logError("PKCE token exchange HTTP ${resp.code}: $msg")
+                return@withContext AuthResult.Error(msg)
             }
 
             val session = parseSession(resp.body, fallbackEmail = "")
-                ?: return@withContext AuthResult.Error("Could not read Google sign-in session.")
+                ?: run {
+                    logError("PKCE token exchange succeeded (HTTP ${resp.code}) but session parse failed.")
+                    return@withContext AuthResult.Error("Could not read Google sign-in session.")
+                }
+            logDebug("PKCE token exchange succeeded; registering device for user=${session.userId}")
             return@withContext completeDeviceRegistration(
                 session = session,
                 deviceId = deviceId,
@@ -86,21 +103,30 @@ class SupabaseAuthClient(
             )
         }
 
-        val accessToken = fragmentParams["access_token"]
+        val accessToken = fragmentParams["access_token"] ?: queryParams["access_token"]
         if (!accessToken.isNullOrBlank()) {
-            val refreshToken = fragmentParams["refresh_token"].orEmpty()
+            logDebug("Implicit access_token callback received; fetching /auth/v1/user")
+            val refreshToken = (fragmentParams["refresh_token"] ?: queryParams["refresh_token"]).orEmpty()
             val userResp = getJson(path = "/auth/v1/user", bearerToken = accessToken)
-                ?: return@withContext networkError()
+                ?: run {
+                    logError("Fetching /auth/v1/user failed: network error")
+                    return@withContext networkError()
+                }
             if (userResp.code !in 200..299) {
+                logError("Fetching /auth/v1/user failed: HTTP ${userResp.code}")
                 return@withContext AuthResult.Error("Could not verify Google account.")
             }
             val userJson = runCatching { JSONObject(userResp.body) }.getOrNull()
                 ?: return@withContext AuthResult.Error("Unexpected Google user profile.")
-            val userId = userJson.optString("id").takeIf { it.isNotBlank() }
+            val userId = userJson.optNonNull("id")
                 ?: return@withContext AuthResult.Error("Missing Google user ID.")
-            val email = userJson.optString("email").takeIf { it.isNotBlank() }
+            val metadata = userJson.optJSONObject("user_metadata")
+            val email = userJson.optNonNull("email")
+                ?: metadata?.optNonNull("email")
                 ?: return@withContext AuthResult.Error("Google account did not provide an email.")
-            val fullName = userJson.optJSONObject("user_metadata")?.optString("full_name").orEmpty()
+            val fullName = metadata?.optNonNull("full_name")
+                ?: metadata?.optNonNull("name")
+                ?: ""
 
             val session = AuthSession(
                 accessToken = accessToken,
@@ -109,6 +135,7 @@ class SupabaseAuthClient(
                 email = email,
                 fullName = fullName,
             )
+            logDebug("Implicit Google session verified; registering device for user=$userId")
             return@withContext completeDeviceRegistration(
                 session = session,
                 deviceId = deviceId,
@@ -117,7 +144,14 @@ class SupabaseAuthClient(
             )
         }
 
-        AuthResult.Error("Google sign-in was cancelled.")
+        logError("OAuth callback contained neither code= nor access_token=")
+        AuthResult.Error(
+            if (queryParams.isEmpty() && fragmentParams.isEmpty()) {
+                "Google sign-in was cancelled."
+            } else {
+                "Google sign-in did not return a login code or token. Check Supabase Redirect URLs."
+            }
+        )
     }
 
     suspend fun signInWithPassword(
@@ -433,7 +467,7 @@ class SupabaseAuthClient(
 
             val devicesResp = getJson(
                 path = "/rest/v1/user_devices" +
-                    "?select=id,device_id,device_name,last_seen_at&order=last_seen_at.desc",
+                    "?select=*&order=created_at.asc",
                 bearerToken = session.accessToken,
             ) ?: return@withContext ProfileSecurityData(
                 devices = emptyList(),
@@ -469,12 +503,20 @@ class SupabaseAuthClient(
             ProfileSecurityData(devices = devices, events = events)
         }
 
-    suspend fun removeRegisteredDevice(session: AuthSession, rowId: String): String? =
+    suspend fun removeRegisteredDevice(
+        session: AuthSession,
+        callerDeviceId: String,
+        rowId: String,
+    ): String? =
         withContext(Dispatchers.IO) {
             if (!isConfigured()) return@withContext "Supabase is not configured yet."
-            val encodedId = URLEncoder.encode(rowId, Charsets.UTF_8.name())
-            val resp = deleteJson(
-                path = "/rest/v1/user_devices?id=eq.$encodedId",
+            val rpcPayload = JSONObject().apply {
+                put("p_caller_device_id", callerDeviceId)
+                put("p_target_row_id", rowId)
+            }
+            val resp = postJson(
+                path = "/rest/v1/rpc/remove_device_for_user",
+                body = rpcPayload,
                 bearerToken = session.accessToken,
             ) ?: return@withContext "Network error while removing phone."
             if (resp.code !in 200..299) {
@@ -493,22 +535,30 @@ class SupabaseAuthClient(
         eventType: String,
     ): AuthResult {
         val response = postDeviceRpc(session.accessToken, deviceId, deviceName, eventType)
-            ?: return AuthResult.Error("Network error while verifying device limit.")
+            ?: run {
+                logError("register_device_for_user failed: network error")
+                return AuthResult.Error("Network error while verifying device limit.")
+            }
 
         if (response.code !in 200..299) {
-            return AuthResult.Error(
-                AuthValidator.extractErrorMessage(
-                    response.body,
-                    "Device security check failed. Ensure supabase/schema.sql has been applied.",
-                )
+            val msg = AuthValidator.extractErrorMessage(
+                response.body,
+                "Device security check failed. Ensure supabase/schema.sql has been applied.",
             )
+            logError("register_device_for_user HTTP ${response.code}: $msg")
+            return AuthResult.Error(msg)
         }
 
         val check = runCatching { AuthValidator.parseDeviceCheckJson(response.body) }
-            .getOrElse {
+            .getOrElse { err ->
+                logError("Failed to parse register_device_for_user response", err)
                 return AuthResult.Error("Could not read device security response from Supabase.")
             }
 
+        logDebug(
+            "register_device_for_user result: allowed=${check.allowed}, " +
+                "count=${check.deviceCount}/${check.maxDevices}, reason=${check.reason}"
+        )
         return mapDeviceCheck(session, check)
     }
 
@@ -558,14 +608,17 @@ class SupabaseAuthClient(
         fallbackName: String = "",
     ): AuthSession? {
         val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: return null
-        val accessToken = json.optString("access_token").takeIf { it.isNotBlank() && it != "null" }
-            ?: return null
-        val refreshToken = json.optString("refresh_token", "")
+        val accessToken = json.optNonNull("access_token") ?: return null
+        val refreshToken = json.optNonNull("refresh_token").orEmpty()
         val user = json.optJSONObject("user") ?: JSONObject()
-        val userId = user.optString("id").takeIf { it.isNotBlank() } ?: return null
-        val email = user.optString("email").takeIf { it.isNotBlank() } ?: fallbackEmail
+        val userId = user.optNonNull("id") ?: return null
         val metadata = user.optJSONObject("user_metadata")
-        val fullName = metadata?.optString("full_name")?.takeIf { it.isNotBlank() } ?: fallbackName
+        val email = user.optNonNull("email")
+            ?: metadata?.optNonNull("email")
+            ?: fallbackEmail
+        val fullName = metadata?.optNonNull("full_name")
+            ?: metadata?.optNonNull("name")
+            ?: fallbackName
         return AuthSession(
             accessToken = accessToken,
             refreshToken = refreshToken,
@@ -573,6 +626,19 @@ class SupabaseAuthClient(
             email = email,
             fullName = fullName,
         )
+    }
+
+    private fun JSONObject.optNonNull(key: String): String? =
+        optString(key).takeIf { it.isNotBlank() && it != "null" }
+
+    private fun logDebug(message: String) {
+        runCatching { Log.d(TAG, message) }
+    }
+
+    private fun logError(message: String, tr: Throwable? = null) {
+        runCatching {
+            if (tr != null) Log.e(TAG, message, tr) else Log.e(TAG, message)
+        }
     }
 
     private fun postJson(
@@ -602,16 +668,6 @@ class SupabaseAuthClient(
         bearerToken: String?,
     ): HttpResponse? = requestJson(
         method = "GET",
-        path = path,
-        body = null,
-        bearerToken = bearerToken,
-    )
-
-    private fun deleteJson(
-        path: String,
-        bearerToken: String?,
-    ): HttpResponse? = requestJson(
-        method = "DELETE",
         path = path,
         body = null,
         bearerToken = bearerToken,
@@ -666,6 +722,7 @@ class SupabaseAuthClient(
     private data class HttpResponse(val code: Int, val body: String)
 
     companion object {
+        private const val TAG = "AuraDepthAuth"
         private const val TIMEOUT_MS = 15_000
         const val REDIRECT_SCHEME = "com.example.a3ddemoproject"
         const val REDIRECT_HOST = "login-callback"

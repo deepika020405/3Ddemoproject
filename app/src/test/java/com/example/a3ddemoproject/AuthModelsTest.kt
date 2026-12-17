@@ -3,6 +3,7 @@ package com.example.a3ddemoproject
 import com.example.a3ddemoproject.auth.AuthValidator
 import com.example.a3ddemoproject.auth.PkceHelper
 import com.example.a3ddemoproject.auth.ProfileParser
+import com.example.a3ddemoproject.auth.RegisteredDevice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -112,5 +113,24 @@ class AuthModelsTest {
             "15 Dec · 02:54 PM",
             ProfileParser.shortDate("2026-12-15T09:24:00Z", ist),
         )
+    }
+
+    @Test
+    fun profileParser_onlyPrimaryPhoneCanRemoveOtherPhones() {
+        val primary = RegisteredDevice("1", "d1", "Pixel 8", "", isPrimary = true)
+        val second = RegisteredDevice("2", "d2", "Galaxy S24", "", isPrimary = false)
+        val third = RegisteredDevice("3", "d3", "OnePlus 12", "", isPrimary = false)
+        val devices = listOf(primary, second, third)
+
+        assertEquals(primary, ProfileParser.primaryDevice(devices))
+        // Primary phone can remove 2nd and 3rd phones, but not itself.
+        assertFalse(ProfileParser.canRemoveDevice(devices, "d1", primary))
+        assertTrue(ProfileParser.canRemoveDevice(devices, "d1", second))
+        assertTrue(ProfileParser.canRemoveDevice(devices, "d1", third))
+
+        // Secondary phones cannot remove anyone (neither primary nor another secondary).
+        assertFalse(ProfileParser.canRemoveDevice(devices, "d2", primary))
+        assertFalse(ProfileParser.canRemoveDevice(devices, "d2", second))
+        assertFalse(ProfileParser.canRemoveDevice(devices, "d2", third))
     }
 }

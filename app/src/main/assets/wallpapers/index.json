@@ -1,5 +1,35 @@
 [
   {
+    "id": "anime-island",
+    "title": "Anime Island",
+    "width": 887,
+    "height": 1774
+  },
+  {
+    "id": "anime-rooftop",
+    "title": "Anime Rooftop",
+    "width": 941,
+    "height": 1672
+  },
+  {
+    "id": "anime-sakura",
+    "title": "Anime Sakura",
+    "width": 941,
+    "height": 1672
+  },
+  {
+    "id": "anime-shrine",
+    "title": "Anime Shrine",
+    "width": 941,
+    "height": 1672
+  },
+  {
+    "id": "anime-station",
+    "title": "Anime Station",
+    "width": 941,
+    "height": 1670
+  },
+  {
     "id": "cybercity-hovercar",
     "title": "Cybercity Hovercar",
     "width": 941,
@@ -58,6 +88,36 @@
     "title": "Nature Stag",
     "width": 887,
     "height": 1774
+  },
+  {
+    "id": "space-astronaut",
+    "title": "Space Astronaut",
+    "width": 941,
+    "height": 1672
+  },
+  {
+    "id": "space-blackhole",
+    "title": "Space Blackhole",
+    "width": 941,
+    "height": 1671
+  },
+  {
+    "id": "space-crystals",
+    "title": "Space Crystals",
+    "width": 941,
+    "height": 1672
+  },
+  {
+    "id": "space-nebula",
+    "title": "Space Nebula",
+    "width": 941,
+    "height": 1671
+  },
+  {
+    "id": "space-window",
+    "title": "Space Window",
+    "width": 941,
+    "height": 1672
   },
   {
     "id": "water-droplet",

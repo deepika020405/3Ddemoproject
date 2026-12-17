@@ -104,8 +104,13 @@ import com.example.a3ddemoproject.ui.theme.AuraLightSurfaceHigh
 import com.example.a3ddemoproject.ui.theme.AuraLightText
 import com.example.a3ddemoproject.ui.theme.AuraMagenta
 import com.example.a3ddemoproject.wallpaper.WallpaperPacks
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+private const val AUTH_REQUEST_TIMEOUT_MS = 25_000L
 
 private enum class AuthStep {
     CREDENTIALS,
@@ -302,18 +307,41 @@ fun AuthScreen(
         }
     }
 
+    fun runAuthAction(
+        timeoutMessage: String = "Request timed out. Check your internet connection and try again.",
+        onResult: (AuthResult) -> Unit = {},
+        block: suspend () -> AuthResult,
+    ) {
+        clearFeedback()
+        isLoading = true
+        scope.launch {
+            val result = try {
+                withTimeout(AUTH_REQUEST_TIMEOUT_MS) { block() }
+            } catch (_: TimeoutCancellationException) {
+                AuthResult.Error(timeoutMessage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AuthResult.Error(
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: "Something went wrong. Please try again."
+                )
+            } finally {
+                isLoading = false
+            }
+            onResult(result)
+            handleAuthResult(result)
+        }
+    }
+
     fun submitLogin() {
         val validationError = AuthValidator.validateLogin(email, password)
         if (validationError != null) {
             errorMessage = validationError
             return
         }
-        clearFeedback()
-        isLoading = true
-        scope.launch {
-            val result = authClient.signInWithPassword(email, password, deviceId, deviceName)
-            isLoading = false
-            handleAuthResult(result)
+        runAuthAction {
+            authClient.signInWithPassword(email, password, deviceId, deviceName)
         }
     }
 
@@ -323,12 +351,8 @@ fun AuthScreen(
             errorMessage = validationError
             return
         }
-        clearFeedback()
-        isLoading = true
-        scope.launch {
-            val result = authClient.signUp(fullName, email, password, deviceId, deviceName)
-            isLoading = false
-            handleAuthResult(result)
+        runAuthAction {
+            authClient.signUp(fullName, email, password, deviceId, deviceName)
         }
     }
 
@@ -337,12 +361,8 @@ fun AuthScreen(
             errorMessage = "Enter your email address first."
             return
         }
-        clearFeedback()
-        isLoading = true
-        scope.launch {
-            val result = authClient.sendEmailOtp(email)
-            isLoading = false
-            handleAuthResult(result)
+        runAuthAction {
+            authClient.sendEmailOtp(email)
         }
     }
 
@@ -352,13 +372,9 @@ fun AuthScreen(
             errorMessage = validationError
             return
         }
-        clearFeedback()
-        isLoading = true
         val purpose = OtpPurpose.valueOf(otpPurposeName)
-        scope.launch {
-            val result = authClient.verifyEmailOtp(email, otpCode, purpose, deviceId, deviceName)
-            isLoading = false
-            handleAuthResult(result)
+        runAuthAction {
+            authClient.verifyEmailOtp(email, otpCode, purpose, deviceId, deviceName)
         }
     }
 
@@ -367,17 +383,16 @@ fun AuthScreen(
             errorMessage = "Enter a valid email address."
             return
         }
-        clearFeedback()
-        isLoading = true
-        scope.launch {
-            val result = authClient.sendPasswordReset(email)
-            isLoading = false
-            if (result is AuthResult.Message) {
-                resetEmailSent = true
-                resetCode = ""
-                newResetPassword = ""
-            }
-            handleAuthResult(result)
+        runAuthAction(
+            onResult = { result ->
+                if (result is AuthResult.Message) {
+                    resetEmailSent = true
+                    resetCode = ""
+                    newResetPassword = ""
+                }
+            },
+        ) {
+            authClient.sendPasswordReset(email)
         }
     }
 
@@ -391,18 +406,14 @@ fun AuthScreen(
             errorMessage = "New password must be at least 6 characters."
             return
         }
-        clearFeedback()
-        isLoading = true
-        scope.launch {
-            val result = authClient.completePasswordResetWithOtp(
+        runAuthAction {
+            authClient.completePasswordResetWithOtp(
                 email = email,
                 code = resetCode,
                 newPassword = newResetPassword,
                 deviceId = deviceId,
                 deviceName = deviceName,
             )
-            isLoading = false
-            handleAuthResult(result)
         }
     }
 
@@ -428,20 +439,23 @@ fun AuthScreen(
         }
     }
 
+    // Consume the incoming deep link immediately, then run the network exchange on `scope`
+    // so clearing `pendingOAuthCallbackUri` does not cancel the coroutine mid-flight.
     LaunchedEffect(pendingOAuthCallbackUri) {
         val callbackUri = pendingOAuthCallbackUri ?: return@LaunchedEffect
         onConsumeOAuthCallback()
-        clearFeedback()
-        isLoading = true
-        val verifier = authStore.consumePendingPkceVerifier()
-        val result = authClient.completeGoogleCallback(
-            callbackUri = callbackUri,
-            codeVerifier = verifier,
-            deviceId = deviceId,
-            deviceName = deviceName,
-        )
-        isLoading = false
-        handleAuthResult(result)
+        step = AuthStep.CREDENTIALS
+        runAuthAction(
+            timeoutMessage = "Google sign-in timed out. Check your internet connection and try again.",
+        ) {
+            val verifier = authStore.consumePendingPkceVerifier()
+            authClient.completeGoogleCallback(
+                callbackUri = callbackUri,
+                codeVerifier = verifier,
+                deviceId = deviceId,
+                deviceName = deviceName,
+            )
+        }
     }
 
     CompositionLocalProvider(LocalAuthPalette provides palette) {
@@ -660,13 +674,9 @@ fun AuthScreen(
                                 infoMessage = infoMessage,
                                 onVerify = ::submitVerifyOtp,
                                 onResend = {
-                                    clearFeedback()
-                                    isLoading = true
                                     val purpose = OtpPurpose.valueOf(otpPurposeName)
-                                    scope.launch {
-                                        val result = authClient.resendEmailOtp(email, purpose)
-                                        isLoading = false
-                                        handleAuthResult(result)
+                                    runAuthAction {
+                                        authClient.resendEmailOtp(email, purpose)
                                     }
                                 },
                                 onBack = {
