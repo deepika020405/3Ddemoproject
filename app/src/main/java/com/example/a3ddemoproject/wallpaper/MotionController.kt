@@ -4,9 +4,11 @@ import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * Turns device orientation into the smoothed `uOffset` the shader reads.
@@ -57,6 +59,12 @@ class MotionController {
     private var swayWeight = 0f
     private var timeSec = 0f
     private var lastInputAtMs = -1L
+
+    /** Spring mode: the spring's own position (before softLimit) and velocity. */
+    private var springPosX = 0f
+    private var springPosY = 0f
+    private var springVelX = 0f
+    private var springVelY = 0f
 
     /**
      * Absolute orientation, the primary input.
@@ -158,13 +166,18 @@ class MotionController {
         }
         swayWeight += (swayTarget - swayWeight) * (1f - exp(-dt / SWAY_BLEND_SECONDS))
 
-        val swayX = sin(timeSec * 0.55f) * 0.6f
-        val swayY = sin(timeSec * 0.37f + 1.3f) * 0.35f
+        val swayX = sin(timeSec * 0.55f) * SWAY_X
+        val swayY = sin(timeSec * 0.37f + 1.3f) * SWAY_Y
         var targetX = inputX * (1f - swayWeight) + swayX * swayWeight
         var targetY = inputY * (1f - swayWeight) + swayY * swayWeight
 
         // Up/down tilt is scaled down: mostly left/right motion feels calmer.
         targetY *= config.vertical.coerceIn(0f, 1f)
+
+        if (config.spring > 0f) {
+            stepSpring(targetX, targetY, dt, config)
+            return
+        }
 
         // Exponential easing, independent of frame rate: `smoothing` is the fraction of
         // the remaining distance covered in one 60 fps frame.
@@ -172,9 +185,40 @@ class MotionController {
         val a = 1f - (1f - s).pow(dt * 60f)
         offsetX += (targetX - offsetX) * a
         offsetY += (targetY - offsetY) * a
+        // So switching to spring mode starts from here, at rest.
+        springPosX = offsetX
+        springPosY = offsetY
+        springVelX = 0f
+        springVelY = 0f
 
         isMoving = abs(targetX - offsetX) > SETTLED_EPSILON ||
             abs(targetY - offsetY) > SETTLED_EPSILON
+    }
+
+    /**
+     * Damped spring towards `(targetX, targetY)` in fixed substeps (`stepSpring` in `lib/motion.ts`).
+     */
+    private fun stepSpring(targetX: Float, targetY: Float, dt: Float, config: WallpaperConfig) {
+        val s = config.smoothing.coerceIn(0.001f, 0.999f)
+        val tau = -1f / (60f * ln(1f - s))
+        val omega = minOf(SPRING_SPEED / tau, SPRING_MAX_OMEGA)
+        val omegaSq = omega * omega
+        val damp = 2f * (1f - 0.8f * config.spring.coerceIn(0f, 1f)) * omega
+        var left = dt
+        while (left > 1e-6f) {
+            val h = minOf(SPRING_STEP, left)
+            left -= h
+            springVelX += (omegaSq * (targetX - springPosX) - damp * springVelX) * h
+            springVelY += (omegaSq * (targetY - springPosY) - damp * springVelY) * h
+            springPosX += springVelX * h
+            springPosY += springVelY * h
+        }
+        offsetX = softLimit(springPosX)
+        offsetY = softLimit(springPosY)
+        isMoving = abs(targetX - springPosX) > SETTLED_EPSILON ||
+            abs(targetY - springPosY) > SETTLED_EPSILON ||
+            abs(springVelX) > SETTLED_EPSILON ||
+            abs(springVelY) > SETTLED_EPSILON
     }
 
     /** Elevation of a unit axis above horizontal, in degrees. */
@@ -215,8 +259,27 @@ class MotionController {
         /** How fast the sway weight itself may change, in or out. */
         private const val SWAY_BLEND_SECONDS = 0.5f
 
+        /** Auto-sway amplitudes matching `SWAY_X` / `SWAY_Y` in `lib/motion.ts`. */
+        private const val SWAY_X = 0.85f
+        private const val SWAY_Y = 0.35f
+
+        /** Spring constants matching `lib/motion.ts`. */
+        private const val SPRING_SPEED = 2f
+        private const val SPRING_MAX_OMEGA = 200f
+        private const val SPRING_STEP = 1f / 240f
+        private const val SOFT_KNEE = 0.85f
+
         /** Below this, a shift is far under one pixel and not worth another frame. */
         private const val SETTLED_EPSILON = 1e-4f
+
+        /** Linear up to `SOFT_KNEE`, then eases towards +/-1 without reaching it. */
+        fun softLimit(v: Float): Float {
+            val a = abs(v)
+            if (a <= SOFT_KNEE) return v
+            val tail = (1f - SOFT_KNEE) * tanh(((a - SOFT_KNEE) / (1f - SOFT_KNEE)).toDouble()).toFloat()
+            val limited = SOFT_KNEE + tail
+            return if (v < 0f) -limited else limited
+        }
 
         /**
          * Gyro signs that match the gravity convention above, derived from the geometry:

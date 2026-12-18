@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.util.Log
+import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -28,6 +29,11 @@ class DepthRenderer(private val assets: AssetManager) {
     /** Tiny copy of the image, for the shader's smart-fit fill and star detection. */
     private var blurTexture = 0
 
+    /** Optional background layer (`bg.webp`) painted behind near objects' edges. */
+    private var bgTexture = 0
+    private var hasBg = false
+    private var supportsMipmaps = false
+
     private var loadedPackId: String? = null
 
     @Volatile
@@ -47,8 +53,12 @@ class DepthRenderer(private val assets: AssetManager) {
     private var uImage = -1
     private var uDepth = -1
     private var uBlur = -1
+    private var uBg = -1
+    private var uHasBg = -1
     private var uOffset = -1
     private var uMovement = -1
+    private var uFocusDepth = -1
+    private var uDof = -1
     private var uZoom = -1
     private var uUnlock = -1
     private var uCover = -1
@@ -65,6 +75,24 @@ class DepthRenderer(private val assets: AssetManager) {
     private var uLeaves = -1
     private var uFireflies = -1
     private var uStars = -1
+    private var uLight = -1
+    private var uRipple = -1
+    private var uDust = -1
+    private var uDrift = -1
+    private var uSpin = -1
+    private var uSpinArea = -1
+    private var uSpinAngle = -1
+    private var uFall = -1
+    private var uFallArea = -1
+    private var uFlicker = -1
+    private var uTraffic = -1
+    private var uFlare = -1
+    private var uFlareAt = -1
+    private var uGlass = -1
+    private var uGlassArea = -1
+    private var uWind = -1
+    private var uWindArea = -1
+    private var uPetals = -1
     private var uStress = -1
 
     private val quad: FloatBuffer = ByteBuffer
@@ -86,6 +114,7 @@ class DepthRenderer(private val assets: AssetManager) {
 
     /** Compiles the shader program. Textures come later, with the pack. */
     fun setup() {
+        supportsMipmaps = supportsEs3Mipmaps()
         val fragmentSource = assets.open("shaders/parallax.frag")
             .use { it.readBytes().decodeToString() }
         program = buildProgram(VERTEX_SHADER, fragmentSource)
@@ -94,8 +123,12 @@ class DepthRenderer(private val assets: AssetManager) {
         uImage = GLES20.glGetUniformLocation(program, "uImage")
         uDepth = GLES20.glGetUniformLocation(program, "uDepth")
         uBlur = GLES20.glGetUniformLocation(program, "uBlur")
+        uBg = GLES20.glGetUniformLocation(program, "uBg")
+        uHasBg = GLES20.glGetUniformLocation(program, "uHasBg")
         uOffset = GLES20.glGetUniformLocation(program, "uOffset")
         uMovement = GLES20.glGetUniformLocation(program, "uMovement")
+        uFocusDepth = GLES20.glGetUniformLocation(program, "uFocusDepth")
+        uDof = GLES20.glGetUniformLocation(program, "uDof")
         uZoom = GLES20.glGetUniformLocation(program, "uZoom")
         uUnlock = GLES20.glGetUniformLocation(program, "uUnlock")
         uCover = GLES20.glGetUniformLocation(program, "uCover")
@@ -112,6 +145,24 @@ class DepthRenderer(private val assets: AssetManager) {
         uLeaves = GLES20.glGetUniformLocation(program, "uLeaves")
         uFireflies = GLES20.glGetUniformLocation(program, "uFireflies")
         uStars = GLES20.glGetUniformLocation(program, "uStars")
+        uLight = GLES20.glGetUniformLocation(program, "uLight")
+        uRipple = GLES20.glGetUniformLocation(program, "uRipple")
+        uDust = GLES20.glGetUniformLocation(program, "uDust")
+        uDrift = GLES20.glGetUniformLocation(program, "uDrift")
+        uSpin = GLES20.glGetUniformLocation(program, "uSpin")
+        uSpinArea = GLES20.glGetUniformLocation(program, "uSpinArea")
+        uSpinAngle = GLES20.glGetUniformLocation(program, "uSpinAngle")
+        uFall = GLES20.glGetUniformLocation(program, "uFall")
+        uFallArea = GLES20.glGetUniformLocation(program, "uFallArea")
+        uFlicker = GLES20.glGetUniformLocation(program, "uFlicker")
+        uTraffic = GLES20.glGetUniformLocation(program, "uTraffic")
+        uFlare = GLES20.glGetUniformLocation(program, "uFlare")
+        uFlareAt = GLES20.glGetUniformLocation(program, "uFlareAt")
+        uGlass = GLES20.glGetUniformLocation(program, "uGlass")
+        uGlassArea = GLES20.glGetUniformLocation(program, "uGlassArea")
+        uWind = GLES20.glGetUniformLocation(program, "uWind")
+        uWindArea = GLES20.glGetUniformLocation(program, "uWindArea")
+        uPetals = GLES20.glGetUniformLocation(program, "uPetals")
         uStress = GLES20.glGetUniformLocation(program, "uStress")
 
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
@@ -124,6 +175,8 @@ class DepthRenderer(private val assets: AssetManager) {
         imageTexture = 0
         depthTexture = 0
         blurTexture = 0
+        bgTexture = 0
+        hasBg = false
     }
 
     /**
@@ -140,15 +193,17 @@ class DepthRenderer(private val assets: AssetManager) {
         val previousImage = imageTexture
         val previousDepth = depthTexture
         val previousBlur = blurTexture
+        val previousBg = bgTexture
+        val previousHasBg = hasBg
         try {
             val flipped = decodeFlipped(WallpaperPacks.imagePath(wanted))
             try {
                 imageWidth = flipped.width
                 imageHeight = flipped.height
-                imageTexture = uploadBitmap(flipped)
+                imageTexture = uploadBitmap(flipped, generateMipmaps = supportsMipmaps)
                 // The blur copy comes off the already-flipped bitmap, so it lines up with uv.
                 val small = shrinkForBlur(flipped)
-                blurTexture = uploadBitmap(small)
+                blurTexture = uploadBitmap(small, generateMipmaps = false)
                 if (small !== flipped) small.recycle()
             } finally {
                 flipped.recycle()
@@ -156,9 +211,26 @@ class DepthRenderer(private val assets: AssetManager) {
 
             val depth = decodeFlipped(WallpaperPacks.depthPath(wanted))
             try {
-                depthTexture = uploadBitmap(depth)
+                depthTexture = uploadBitmap(depth, generateMipmaps = false)
             } finally {
                 depth.recycle()
+            }
+
+            val bg = try {
+                decodeFlipped(WallpaperPacks.bgPath(wanted))
+            } catch (_: FileNotFoundException) {
+                null
+            }
+            if (bg != null) {
+                try {
+                    bgTexture = uploadBitmap(bg, generateMipmaps = supportsMipmaps)
+                    hasBg = true
+                } finally {
+                    bg.recycle()
+                }
+            } else {
+                bgTexture = 0
+                hasBg = false
             }
         } catch (e: Exception) {
             Log.e(TAG, "could not load pack $wanted", e)
@@ -166,9 +238,12 @@ class DepthRenderer(private val assets: AssetManager) {
             if (imageTexture != previousImage) deleteTexture(imageTexture)
             if (blurTexture != previousBlur) deleteTexture(blurTexture)
             if (depthTexture != previousDepth) deleteTexture(depthTexture)
+            if (bgTexture != previousBg) deleteTexture(bgTexture)
             imageTexture = previousImage
             depthTexture = previousDepth
             blurTexture = previousBlur
+            bgTexture = previousBg
+            hasBg = previousHasBg
             pendingPackId = null
             return false
         }
@@ -176,6 +251,7 @@ class DepthRenderer(private val assets: AssetManager) {
         deleteTexture(previousImage)
         deleteTexture(previousDepth)
         deleteTexture(previousBlur)
+        deleteTexture(previousBg)
 
         loadedPackId = wanted
         pendingPackId = null
@@ -232,9 +308,22 @@ class DepthRenderer(private val assets: AssetManager) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexture)
         GLES20.glUniform1i(uBlur, 2)
 
+        // Bind imageTexture as fallback when there is no bg.webp so the sampler stays valid.
+        val activeBg = hasBg && bgTexture != 0
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (activeBg) bgTexture else imageTexture)
+        GLES20.glUniform1i(uBg, 3)
+        GLES20.glUniform1f(uHasBg, if (activeBg) 1f else 0f)
+
         val subject = config.subjectUniform
+        val spinArea = config.spinArea.toSpinUvArray()
+        val fallArea = config.fallArea.toUvArray()
+        val glassArea = config.glassArea.toUvArray()
+        val windArea = config.windArea.toUvArray()
         GLES20.glUniform2f(uOffset, offsetX, offsetY)
         GLES20.glUniform1f(uMovement, config.movement)
+        GLES20.glUniform1f(uFocusDepth, config.focusDepth)
+        GLES20.glUniform1f(uDof, config.dof)
         GLES20.glUniform1f(uZoom, config.zoom)
         GLES20.glUniform1f(uUnlock, unlock)
         GLES20.glUniform2f(uCover, coverX, coverY)
@@ -251,7 +340,25 @@ class DepthRenderer(private val assets: AssetManager) {
         GLES20.glUniform1f(uLeaves, config.leaves)
         GLES20.glUniform1f(uFireflies, config.fireflies)
         GLES20.glUniform1f(uStars, config.stars)
-        // Preview-only debug view in the web app; always off here (CLAUDE.md section 4).
+        GLES20.glUniform1f(uLight, config.light)
+        GLES20.glUniform1f(uRipple, config.ripple)
+        GLES20.glUniform1f(uDust, config.dust)
+        GLES20.glUniform1f(uDrift, config.drift)
+        GLES20.glUniform1f(uSpin, config.spin)
+        GLES20.glUniform4f(uSpinArea, spinArea[0], spinArea[1], spinArea[2], spinArea[3])
+        GLES20.glUniform1f(uSpinAngle, config.spinAngleUniform)
+        GLES20.glUniform1f(uFall, config.fall)
+        GLES20.glUniform4f(uFallArea, fallArea[0], fallArea[1], fallArea[2], fallArea[3])
+        GLES20.glUniform1f(uFlicker, config.flicker)
+        GLES20.glUniform1f(uTraffic, config.traffic)
+        GLES20.glUniform1f(uFlare, config.flare)
+        GLES20.glUniform2f(uFlareAt, config.flareAtUniformX, config.flareAtUniformY)
+        GLES20.glUniform1f(uGlass, config.glass)
+        GLES20.glUniform4f(uGlassArea, glassArea[0], glassArea[1], glassArea[2], glassArea[3])
+        GLES20.glUniform1f(uWind, config.wind)
+        GLES20.glUniform4f(uWindArea, windArea[0], windArea[1], windArea[2], windArea[3])
+        GLES20.glUniform1f(uPetals, config.petals)
+        // Preview-only debug view in the web app; always off here (ANDROID_HANDOFF.md section 4).
         GLES20.glUniform1f(uStress, 0f)
 
         GLES20.glEnableVertexAttribArray(aPosition)
@@ -264,10 +371,13 @@ class DepthRenderer(private val assets: AssetManager) {
         deleteTexture(imageTexture)
         deleteTexture(depthTexture)
         deleteTexture(blurTexture)
+        deleteTexture(bgTexture)
         if (program != 0) GLES20.glDeleteProgram(program)
         imageTexture = 0
         depthTexture = 0
         blurTexture = 0
+        bgTexture = 0
+        hasBg = false
         program = 0
         loadedPackId = null
     }
@@ -308,18 +418,35 @@ class DepthRenderer(private val assets: AssetManager) {
      * Uploads a bitmap as a texture. The caller keeps ownership of the bitmap.
      *
      * The images are not power-of-two (887x1774, 941x1672), so on OpenGL ES 2.0 there must
-     * be no mipmaps and no GL_REPEAT, or the texture is incomplete and draws black.
+     * be no mipmaps and no GL_REPEAT, or the texture is incomplete and draws black. On ES 3.0+
+     * `uImage` and `uBg` enable mipmaps so `uDof` matches the web preview blur.
      */
-    private fun uploadBitmap(bitmap: Bitmap): Int {
+    private fun uploadBitmap(bitmap: Bitmap, generateMipmaps: Boolean = false): Int {
         val handle = IntArray(1)
         GLES20.glGenTextures(1, handle, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, handle[0])
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(
+            GLES20.GL_TEXTURE_2D,
+            GLES20.GL_TEXTURE_MIN_FILTER,
+            if (generateMipmaps) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR,
+        )
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        if (generateMipmaps) {
+            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+        }
         return handle[0]
+    }
+
+    private fun supportsEs3Mipmaps(): Boolean {
+        val version = GLES20.glGetString(GLES20.GL_VERSION) ?: return false
+        val prefix = "OpenGL ES "
+        val idx = version.indexOf(prefix)
+        if (idx < 0) return false
+        val major = version.substring(idx + prefix.length).takeWhile { it.isDigit() }.toIntOrNull()
+        return (major ?: 0) >= 3
     }
 
     /**

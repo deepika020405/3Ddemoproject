@@ -14,6 +14,8 @@ data class WallpaperPack(
     val width: Int,
     val height: Int,
     val category: String = WallpaperPacks.categoryFor(id),
+    val hasBg: Boolean = false,
+    val hasLoop: Boolean = false,
 ) {
     val aspect: Float get() = if (height > 0) width.toFloat() / height.toFloat() else 9f / 16f
 }
@@ -28,8 +30,8 @@ data class WallpaperCategory(
 /**
  * Reads the pack index that ships with the app.
  *
- * A pack is `image.webp` + `depth.png` + `thumb.webp` + `config.json` in
- * `assets/wallpapers/<id>/`, copied from the web repo's `public/packs/<id>/`.
+ * A pack is `image.webp` + `depth.png` + `thumb.webp` + `config.json` (plus optional
+ * `bg.webp` / `loop.mp4`) in `assets/wallpapers/<id>/`, copied from `public/packs/<id>/`.
  * [WallpaperConfig.forPack] reads the shipped config; anything tuned on the device is
  * kept separately by [WallpaperStore] as an override.
  */
@@ -45,6 +47,10 @@ object WallpaperPacks {
     fun imagePath(packId: String) = "$DIR/$packId/image.webp"
 
     fun depthPath(packId: String) = "$DIR/$packId/depth.png"
+
+    fun bgPath(packId: String) = "$DIR/$packId/bg.webp"
+
+    fun loopPath(packId: String) = "$DIR/$packId/loop.mp4"
 
     fun thumbnailPath(packId: String) = "$DIR/$packId/thumb.webp"
 
@@ -109,6 +115,8 @@ object WallpaperPacks {
                 width = item.optInt("width", 0),
                 height = item.optInt("height", 0),
                 category = categoryFor(id, explicitCategory),
+                hasBg = item.optBoolean("bg", false),
+                hasLoop = item.optBoolean("loop", false),
             )
         }
     } catch (e: Exception) {

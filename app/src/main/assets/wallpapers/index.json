@@ -3,150 +3,175 @@
     "id": "anime-island",
     "title": "Anime Island",
     "width": 887,
-    "height": 1774
+    "height": 1774,
+    "bg": true
   },
   {
     "id": "anime-rooftop",
     "title": "Anime Rooftop",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "anime-sakura",
     "title": "Anime Sakura",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "anime-shrine",
     "title": "Anime Shrine",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "anime-station",
     "title": "Anime Station",
     "width": 941,
-    "height": 1670
+    "height": 1670,
+    "bg": true
   },
   {
     "id": "cybercity-hovercar",
     "title": "Cybercity Hovercar",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "cybercity-overlook",
     "title": "Cybercity Overlook",
     "width": 941,
-    "height": 1671
+    "height": 1671,
+    "bg": true
   },
   {
     "id": "cybercity-skyline",
     "title": "Cybercity Skyline",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "cybercity-street",
     "title": "Cybercity Street",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "cybercity-window",
     "title": "Cybercity Window",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "nature-arch",
     "title": "Nature Arch",
     "width": 887,
-    "height": 1774
+    "height": 1774,
+    "bg": true
   },
   {
     "id": "nature-fox",
     "title": "Nature Fox",
     "width": 887,
-    "height": 1774
+    "height": 1774,
+    "bg": true
   },
   {
     "id": "nature-lotus",
     "title": "Nature Lotus",
     "width": 887,
-    "height": 1774
+    "height": 1774,
+    "bg": true
   },
   {
     "id": "nature-oak",
     "title": "Nature Oak",
     "width": 887,
-    "height": 1774
+    "height": 1774,
+    "bg": true
   },
   {
     "id": "nature-stag",
     "title": "Nature Stag",
     "width": 887,
-    "height": 1774
+    "height": 1774,
+    "bg": true
   },
   {
     "id": "space-astronaut",
     "title": "Space Astronaut",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "space-blackhole",
     "title": "Space Blackhole",
     "width": 941,
-    "height": 1671
+    "height": 1671,
+    "bg": true
   },
   {
     "id": "space-crystals",
     "title": "Space Crystals",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "space-nebula",
     "title": "Space Nebula",
     "width": 941,
-    "height": 1671
+    "height": 1671,
+    "bg": true
   },
   {
     "id": "space-window",
     "title": "Space Window",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "water-droplet",
     "title": "Water Droplet",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "water-raindrops",
     "title": "Water Raindrops",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   },
   {
     "id": "water-shoreline",
     "title": "Water Shoreline",
     "width": 941,
-    "height": 1671
+    "height": 1671,
+    "bg": true
   },
   {
     "id": "water-splash",
     "title": "Water Splash",
     "width": 941,
-    "height": 1671
+    "height": 1671,
+    "bg": true
   },
   {
     "id": "water-wave",
     "title": "Water Wave",
     "width": 941,
-    "height": 1672
+    "height": 1672,
+    "bg": true
   }
 ]

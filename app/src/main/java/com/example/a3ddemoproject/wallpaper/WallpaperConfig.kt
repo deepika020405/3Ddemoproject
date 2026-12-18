@@ -2,6 +2,7 @@ package com.example.a3ddemoproject.wallpaper
 
 import android.content.res.AssetManager
 import android.util.Log
+import kotlin.math.ceil
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -9,7 +10,7 @@ import org.json.JSONObject
  * A pack's `config.json`, as shipped in `assets/wallpapers/<id>/config.json`.
  *
  * The defaults here are the contract from the web repo (`DEFAULT_CONFIG` in `lib/motion.ts`,
- * documented in `android-dev/CLAUDE.md` section 3). Missing keys fall back to them and
+ * documented in `ANDROID_HANDOFF.md` section 3). Missing keys fall back to them and
  * unknown keys are ignored, so older and newer config files both keep working.
  */
 data class WallpaperConfig(
@@ -19,12 +20,18 @@ data class WallpaperConfig(
     val zoom: Float = 1.09f,
     /** Per-frame easing factor at 60 fps, 0..1. Lower = smoother and slower. */
     val smoothing: Float = 0.1f,
+    /** 0 = plain easing; >0 = damped spring with overshoot inside full tilt. */
+    val spring: Float = 0f,
     /** Gentle automatic motion when there has been no input for a moment. */
     val autoSway: Boolean = true,
     /** Share of the movement used for up/down tilt, 0..1. 0 = left/right only. */
     val vertical: Float = 0.2f,
     /** How little you tilt for the full effect: full at `TILT_RANGE_DEG / sensitivity`. */
     val sensitivity: Float = 1.5f,
+    /** Depth (0 = far, 1 = near) that stays still while everything else moves around it. */
+    val focusDepth: Float = 0.5f,
+    /** Depth of field strength, 0..1. 0 = off. */
+    val dof: Float = 0f,
     val sheen: Float = 0.5f,
     val glow: Float = 0.4f,
     val fog: Float = 0.4f,
@@ -34,6 +41,24 @@ data class WallpaperConfig(
     val leaves: Float = 0f,
     val fireflies: Float = 0f,
     val stars: Float = 0f,
+    val light: Float = 0f,
+    val ripple: Float = 0f,
+    val dust: Float = 0f,
+    val drift: Float = 0f,
+    val spin: Float = 0f,
+    val spinArea: Area = Area(0.2f, 0.3f, 0.8f, 0.45f),
+    val spinAngle: Float = 0f,
+    val fall: Float = 0f,
+    val fallArea: Area = Area(0.4f, 0.4f, 0.6f, 0.7f),
+    val flicker: Float = 0f,
+    val traffic: Float = 0f,
+    val flare: Float = 0f,
+    val flareAt: Point = Point(0.5f, 0.2f),
+    val glass: Float = 0f,
+    val glassArea: Area = Area(0f, 0f, 1f, 1f),
+    val wind: Float = 0f,
+    val windArea: Area = Area(0.3f, 0.3f, 0.7f, 0.7f),
+    val petals: Float = 0f,
     /** Extra zoom the wallpaper settles from when it appears. 0 = off. */
     val unlockZoom: Float = 0.1f,
     /** Image point the crop centres on, 0..1 with 0 = left / top. */
@@ -52,13 +77,52 @@ data class WallpaperConfig(
         val y1: Float = 1f,
     )
 
+    /** Normalized box `[x0, y0, x1, y1]` in top-left image coordinates (0..1). */
+    data class Area(
+        val x0: Float,
+        val y0: Float,
+        val x1: Float,
+        val y1: Float,
+    ) {
+        /** Converts to texture UV bounds `(x0, 1 - y1, x1, 1 - y0)`. */
+        fun toUvArray(): FloatArray = floatArrayOf(x0, 1f - y1, x1, 1f - y0)
+
+        /** Converts to centre and radii `(cx, cy, rx, ry)` in texture UV for `uSpinArea`. */
+        fun toSpinUvArray(): FloatArray = floatArrayOf(
+            (x0 + x1) / 2f,
+            1f - (y0 + y1) / 2f,
+            (x1 - x0) / 2f,
+            (y1 - y0) / 2f,
+        )
+
+        fun toJsonArray(): JSONArray = JSONArray().apply {
+            put(x0.round())
+            put(y0.round())
+            put(x1.round())
+            put(y1.round())
+        }
+    }
+
+    /** Normalized point `[x, y]` in top-left image coordinates (0..1). */
+    data class Point(
+        val x: Float,
+        val y: Float,
+    ) {
+        fun toJsonArray(): JSONArray = JSONArray().apply {
+            put(x.round())
+            put(y.round())
+        }
+    }
+
     /**
      * These effects animate on their own, so every frame has to be drawn.
-     * With all of them at 0 the image only changes while the offset is moving.
+     * `light`, `flare`, `sheen`, and `dof` do not animate.
      */
     val hasAnimatedEffect: Boolean
         get() = glow > 0f || fog > 0f || rain > 0f || surf > 0f || sparkle > 0f ||
-            leaves > 0f || fireflies > 0f || stars > 0f
+            leaves > 0f || fireflies > 0f || stars > 0f || ripple > 0f || dust > 0f ||
+            drift > 0f || spin > 0f || fall > 0f || flicker > 0f || traffic > 0f ||
+            glass > 0f || wind > 0f || petals > 0f
 
     /** `uFit`: 1 = smart, 0 = cover. */
     val fitUniform: Float get() = if (smartFit) 1f else 0f
@@ -71,26 +135,43 @@ data class WallpaperConfig(
     val subjectUniform: FloatArray
         get() = floatArrayOf(subject.x0, 1f - subject.y1, subject.x1, 1f - subject.y0)
 
+    /** `uSpinAngle`: degrees clockwise on screen -> radians counter-clockwise in texture UV. */
+    val spinAngleUniform: Float get() = (-spinAngle * Math.PI.toFloat()) / 180f
+
+    val flareAtUniformX: Float get() = flareAt.x
+    val flareAtUniformY: Float get() = 1f - flareAt.y
+
     /**
      * Largest shift of any pixel vs. the margin the zoom leaves at each edge.
-     * If the shift is bigger, the image's last row of pixels stretches into view.
-     * Mirrors `edgeCheck` in lib/motion.ts.
+     * Mirrors `maxShift` / `edgeCheck` in `lib/motion.ts`.
      */
-    val maxShift: Float get() = movement * 0.5f
+    val maxShift: Float
+        get() {
+            val fd = focusDepth.coerceIn(0f, 1f)
+            return movement * maxOf(fd, 1f - fd)
+        }
     val edgeMargin: Float get() = (1f - 1f / zoom) / 2f
     val edgeSafe: Boolean get() = maxShift <= edgeMargin
 
-    /** The smallest zoom that keeps this movement off the edges. */
-    val minZoom: Float get() = 1f / (1f - movement)
+    /** The smallest zoom that keeps this movement off the edges (`minZoom` in `lib/motion.ts`). */
+    val minZoom: Float
+        get() {
+            val denom = 1f - 2f * maxShift
+            if (denom <= 0.001f) return Float.POSITIVE_INFINITY
+            return ceil((1f / denom) * 1000f) / 1000f
+        }
 
     /** The same shape the web repo's config.json uses, so values move both ways. */
     fun toJson(): JSONObject = JSONObject().apply {
         put("movement", movement.round())
         put("zoom", zoom.round())
         put("smoothing", smoothing.round())
+        put("spring", spring.round())
         put("autoSway", autoSway)
         put("vertical", vertical.round())
         put("sensitivity", sensitivity.round())
+        put("focusDepth", focusDepth.round())
+        put("dof", dof.round())
         put("sheen", sheen.round())
         put("glow", glow.round())
         put("fog", fog.round())
@@ -100,6 +181,24 @@ data class WallpaperConfig(
         put("leaves", leaves.round())
         put("fireflies", fireflies.round())
         put("stars", stars.round())
+        put("light", light.round())
+        put("ripple", ripple.round())
+        put("dust", dust.round())
+        put("drift", drift.round())
+        put("spin", spin.round())
+        put("spinArea", spinArea.toJsonArray())
+        put("spinAngle", spinAngle.round())
+        put("fall", fall.round())
+        put("fallArea", fallArea.toJsonArray())
+        put("flicker", flicker.round())
+        put("traffic", traffic.round())
+        put("flare", flare.round())
+        put("flareAt", flareAt.toJsonArray())
+        put("glass", glass.round())
+        put("glassArea", glassArea.toJsonArray())
+        put("wind", wind.round())
+        put("windArea", windArea.toJsonArray())
+        put("petals", petals.round())
         put("unlockZoom", unlockZoom.round())
         put("focusX", focusX.round())
         put("focusY", focusY.round())
@@ -125,7 +224,7 @@ data class WallpaperConfig(
 
         /**
          * `uUnlock` `ms` after the wallpaper appears: `1 + unlockZoom * (1 - t)^3`,
-         * easing out to 1 (CLAUDE.md section 4).
+         * easing out to 1 (ANDROID_HANDOFF.md section 4).
          */
         fun unlockZoomFactor(unlockZoom: Float, ms: Float): Float {
             if (unlockZoom <= 0f) return 1f
@@ -138,7 +237,7 @@ data class WallpaperConfig(
          * The pack's shipped config, straight from the web repo's `config.json`.
          *
          * Shipping the file itself rather than hardcoding the numbers here is what keeps
-         * the two sides from drifting apart — see CLAUDE.md rule 2.
+         * the two sides from drifting apart.
          */
         fun forPack(assets: AssetManager, packId: String): WallpaperConfig {
             val path = WallpaperPacks.configPath(packId)
@@ -165,9 +264,12 @@ data class WallpaperConfig(
             movement = json.float("movement", base.movement),
             zoom = json.float("zoom", base.zoom),
             smoothing = json.float("smoothing", base.smoothing),
+            spring = json.float("spring", base.spring),
             autoSway = json.optBoolean("autoSway", base.autoSway),
             vertical = json.float("vertical", base.vertical),
             sensitivity = json.float("sensitivity", base.sensitivity),
+            focusDepth = json.float("focusDepth", base.focusDepth),
+            dof = json.float("dof", base.dof),
             sheen = json.float("sheen", base.sheen),
             glow = json.float("glow", base.glow),
             fog = json.float("fog", base.fog),
@@ -177,6 +279,24 @@ data class WallpaperConfig(
             leaves = json.float("leaves", base.leaves),
             fireflies = json.float("fireflies", base.fireflies),
             stars = json.float("stars", base.stars),
+            light = json.float("light", base.light),
+            ripple = json.float("ripple", base.ripple),
+            dust = json.float("dust", base.dust),
+            drift = json.float("drift", base.drift),
+            spin = json.float("spin", base.spin),
+            spinArea = json.area("spinArea", base.spinArea),
+            spinAngle = json.float("spinAngle", base.spinAngle),
+            fall = json.float("fall", base.fall),
+            fallArea = json.area("fallArea", base.fallArea),
+            flicker = json.float("flicker", base.flicker),
+            traffic = json.float("traffic", base.traffic),
+            flare = json.float("flare", base.flare),
+            flareAt = json.point("flareAt", base.flareAt),
+            glass = json.float("glass", base.glass),
+            glassArea = json.area("glassArea", base.glassArea),
+            wind = json.float("wind", base.wind),
+            windArea = json.area("windArea", base.windArea),
+            petals = json.float("petals", base.petals),
             unlockZoom = json.float("unlockZoom", base.unlockZoom),
             focusX = json.float("focusX", base.focusX),
             focusY = json.float("focusY", base.focusY),
@@ -200,6 +320,24 @@ data class WallpaperConfig(
 
         private fun JSONObject.float(name: String, fallback: Float) =
             optDouble(name, fallback.toDouble()).toFloat()
+
+        private fun JSONObject.area(name: String, fallback: Area): Area {
+            val arr = optJSONArray(name)?.takeIf { it.length() == 4 } ?: return fallback
+            return Area(
+                x0 = arr.optDouble(0, fallback.x0.toDouble()).toFloat(),
+                y0 = arr.optDouble(1, fallback.y0.toDouble()).toFloat(),
+                x1 = arr.optDouble(2, fallback.x1.toDouble()).toFloat(),
+                y1 = arr.optDouble(3, fallback.y1.toDouble()).toFloat(),
+            )
+        }
+
+        private fun JSONObject.point(name: String, fallback: Point): Point {
+            val arr = optJSONArray(name)?.takeIf { it.length() == 2 } ?: return fallback
+            return Point(
+                x = arr.optDouble(0, fallback.x.toDouble()).toFloat(),
+                y = arr.optDouble(1, fallback.y.toDouble()).toFloat(),
+            )
+        }
 
         /** Keeps exported JSON readable instead of writing 0.07000000104308128. */
         private fun Float.round(): Double = Math.round(this * 1000.0) / 1000.0

@@ -192,10 +192,17 @@ class GlRenderThread(
         }
 
         if (eglContext == EGL14.EGL_NO_CONTEXT) {
-            val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            // Prefer ES 3.0 so uImage/uBg can use mipmaps (uDof blur), falling back to ES 2.0.
+            val es3Attribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
             eglContext = EGL14.eglCreateContext(
-                eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttribs, 0,
+                eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, es3Attribs, 0,
             )
+            if (eglContext == EGL14.EGL_NO_CONTEXT) {
+                val es2Attribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                eglContext = EGL14.eglCreateContext(
+                    eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, es2Attribs, 0,
+                )
+            }
             if (eglContext == EGL14.EGL_NO_CONTEXT) return false
         }
 

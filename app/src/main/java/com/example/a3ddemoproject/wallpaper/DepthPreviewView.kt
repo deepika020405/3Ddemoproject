@@ -1,5 +1,6 @@
 package com.example.a3ddemoproject.wallpaper
 
+import android.app.ActivityManager
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -120,7 +121,9 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
 
     init {
         setSecure(true)
-        setEGLContextClientVersion(2)
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val glEsVersion = activityManager?.deviceConfigurationInfo?.reqGlEsVersion ?: 0
+        setEGLContextClientVersion(if (glEsVersion >= 0x30000) 3 else 2)
         setRenderer(PreviewRenderer())
         renderMode = RENDERMODE_CONTINUOUSLY
     }

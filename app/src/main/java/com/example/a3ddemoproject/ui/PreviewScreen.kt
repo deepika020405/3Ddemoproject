@@ -206,11 +206,17 @@ private fun TuningPanel(
             TunedSlider("smoothing", config.smoothing, 0.01f, 1f) {
                 onConfigChange(config.copy(smoothing = it))
             }
+            TunedSlider("spring", config.spring, 0f, 1f) {
+                onConfigChange(config.copy(spring = it))
+            }
             TunedSlider("vertical", config.vertical, 0f, 1f) {
                 onConfigChange(config.copy(vertical = it))
             }
             TunedSlider("sensitivity", config.sensitivity, 0.5f, 3f) {
                 onConfigChange(config.copy(sensitivity = it))
+            }
+            TunedSlider("focusDepth", config.focusDepth, 0f, 1f) {
+                onConfigChange(config.copy(focusDepth = it))
             }
             TunedSlider("unlockZoom", config.unlockZoom, 0f, 0.5f) {
                 onConfigChange(config.copy(unlockZoom = it))
@@ -229,8 +235,17 @@ private fun TuningPanel(
 
             Spacer(Modifier.height(8.dp))
             Text("Effects", style = MaterialTheme.typography.titleSmall)
+            TunedSlider("dof", config.dof, 0f, 1f) {
+                onConfigChange(config.copy(dof = it))
+            }
             TunedSlider("sheen", config.sheen, 0f, 1f) {
                 onConfigChange(config.copy(sheen = it))
+            }
+            TunedSlider("light", config.light, 0f, 1f) {
+                onConfigChange(config.copy(light = it))
+            }
+            TunedSlider("flare", config.flare, 0f, 1f) {
+                onConfigChange(config.copy(flare = it))
             }
             TunedSlider("glow", config.glow, 0f, 1f) {
                 onConfigChange(config.copy(glow = it))
@@ -256,12 +271,44 @@ private fun TuningPanel(
             TunedSlider("stars", config.stars, 0f, 1f) {
                 onConfigChange(config.copy(stars = it))
             }
+            TunedSlider("ripple", config.ripple, 0f, 1f) {
+                onConfigChange(config.copy(ripple = it))
+            }
+            TunedSlider("dust", config.dust, 0f, 1f) {
+                onConfigChange(config.copy(dust = it))
+            }
+            TunedSlider("drift", config.drift, 0f, 1f) {
+                onConfigChange(config.copy(drift = it))
+            }
+            TunedSlider("spin", config.spin, 0f, 1f) {
+                onConfigChange(config.copy(spin = it))
+            }
+            TunedSlider("spinAngle", config.spinAngle, -90f, 90f) {
+                onConfigChange(config.copy(spinAngle = it))
+            }
+            TunedSlider("fall", config.fall, 0f, 1f) {
+                onConfigChange(config.copy(fall = it))
+            }
+            TunedSlider("flicker", config.flicker, 0f, 1f) {
+                onConfigChange(config.copy(flicker = it))
+            }
+            TunedSlider("traffic", config.traffic, 0f, 1f) {
+                onConfigChange(config.copy(traffic = it))
+            }
+            TunedSlider("glass", config.glass, 0f, 1f) {
+                onConfigChange(config.copy(glass = it))
+            }
+            TunedSlider("wind", config.wind, 0f, 1f) {
+                onConfigChange(config.copy(wind = it))
+            }
+            TunedSlider("petals", config.petals, 0f, 1f) {
+                onConfigChange(config.copy(petals = it))
+            }
 
             if (config.hasAnimatedEffect) {
                 Text(
-                    text = "An animated effect is on, so every frame is drawn. Set glow, fog, " +
-                        "rain, surf, sparkle, leaves, fireflies and stars to 0 for the least " +
-                        "battery use.",
+                    text = "An animated effect is on, so every frame is drawn. Only sheen, light, " +
+                        "flare and dof stay still at rest for the least battery use.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
