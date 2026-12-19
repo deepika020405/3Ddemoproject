@@ -856,22 +856,27 @@ void main() {
   if (uFlicker > 0.0) {
     // Not in the sky (depth ~0): a moon or the sun is warm and bright too, but doesn't flicker.
     float lit = smoothstep(0.02, 0.08, depth) * uFlicker;
-    // Every 2.5 s a few soft patches of the picture (about a tenth of it, new ones each time)
-    // glitch for half a second, their neon going on and off at random 24 times a second. Patches
-    // with soft edges, not blocks: a square grid cut straight lines across signs and neon strips.
     vec2 fp = vec2(uv.x * 10.0, uv.y * 18.0);
-    float cycle = uTime * 0.4;
-    float slot = floor(cycle);
-    float zone = smoothstep(0.66, 0.76, noise(fp * 0.5 + vec2(slot * 7.31, slot * 3.17)));
-    float off = zone * step(fract(cycle), 0.2) * step(0.45, hash(vec2(floor(uTime * 24.0), slot)));
-    color = mix(color, color * 0.3, neon * off * lit);
-    // Warm lights (lamps, lanterns) and the glow around them waver. Smooth across the picture (no
-    // block edges on a big lit area), each place on its own rhythm.
-    float flame = noise(fp + vec2(uTime * 7.0, 0.0)) * 0.6 + noise(fp * 1.3 + vec2(9.0, uTime * 13.0)) * 0.4;
-    float warm = smoothstep(0.55, 0.85, peak) * smoothstep(0.1, 0.3, color.r - color.b);
     vec3 around = texture2D(uBlur, clamp(uv, 0.0, 1.0)).rgb;
-    float warmAround = smoothstep(0.3, 0.6, dot(around, vec3(0.299, 0.587, 0.114))) * smoothstep(0.08, 0.25, around.r - around.b);
-    color *= 1.0 + (warm * 0.5 + warmAround * 0.3) * (flame - 0.5) * lit;
+    float aroundLuma = dot(around, vec3(0.299, 0.587, 0.114));
+    // Every 4 s a small soft patch or two (a few % of the picture, new ones each time) buzz for
+    // a third of a second: their neon dips a little, a few times. Only lights that glow against
+    // a darker area (uBlur is that average) count as neon: lit flowers, awnings and walls next to a
+    // lamp are bright and colourful too, but they don't glow, and dimming them read as parts of the
+    // picture vanishing. Kept gentle: a deep, fast, wide dim looked like the whole wallpaper dimming.
+    float cycle = uTime * 0.25;
+    float slot = floor(cycle);
+    float zone = smoothstep(0.8, 0.86, noise(fp * 0.6 + vec2(slot * 7.31, slot * 3.17)));
+    float emissive = neon * smoothstep(0.12, 0.3, luma - aroundLuma);
+    float off = zone * step(fract(cycle), 0.08) * step(0.5, hash(vec2(floor(uTime * 12.0), slot)));
+    color = mix(color, color * 0.6, emissive * off * lit);
+    // Warm lights (lamps, lanterns) waver softly, the glow around them a little. Smooth across the
+    // picture (no block edges on a big lit area), each place on its own rhythm, and slow enough
+    // that a big lit area breathes instead of strobing.
+    float flame = noise(fp + vec2(uTime * 3.0, 0.0)) * 0.6 + noise(fp * 1.3 + vec2(9.0, uTime * 5.0)) * 0.4;
+    float warm = smoothstep(0.55, 0.85, peak) * smoothstep(0.1, 0.3, color.r - color.b);
+    float warmAround = smoothstep(0.3, 0.6, aroundLuma) * smoothstep(0.08, 0.25, around.r - around.b);
+    color *= 1.0 + (warm * 0.25 + warmAround * 0.08) * (flame - 0.5) * lit;
   }
 
   // ---- Fog: haze drifting sideways, only in the far distance ----
