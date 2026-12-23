@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -54,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.a3ddemoproject.BuildConfig
 import com.example.a3ddemoproject.auth.AuthResult
 import com.example.a3ddemoproject.auth.AuthStore
 import com.example.a3ddemoproject.auth.SupabaseAuthClient
@@ -62,9 +65,14 @@ import com.example.a3ddemoproject.ui.GalleryScreen
 import com.example.a3ddemoproject.ui.PreviewScreen
 import com.example.a3ddemoproject.ui.ProfileScreen
 import com.example.a3ddemoproject.ui.theme._3DdemoprojectTheme
+import com.example.a3ddemoproject.update.ApkUpdateInstaller
 import com.example.a3ddemoproject.update.AppUpdateChecker
 import com.example.a3ddemoproject.update.AppUpdateInfo
+import com.example.a3ddemoproject.update.SyncStateChecker
+import com.example.a3ddemoproject.update.SyncStateResult
 import com.example.a3ddemoproject.update.UpdateCheckWorker
+import java.io.File
+import kotlinx.coroutines.delay
 import com.example.a3ddemoproject.wallpaper.DepthWallpaperService
 import com.example.a3ddemoproject.wallpaper.PackSyncManager
 import com.example.a3ddemoproject.wallpaper.WallpaperClearHelper
@@ -78,6 +86,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var pendingOAuthCallbackUri by mutableStateOf<Uri?>(null)
+    private var openUpdateDialogRequest by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +96,7 @@ class MainActivity : ComponentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
         )
         enableEdgeToEdge()
-        captureOAuthCallback(intent)
+        captureIncomingIntent(intent)
         UpdateCheckWorker.ensureChannel(this)
         UpdateCheckWorker.enqueue(this)
         val store = WallpaperStore(this)
@@ -103,6 +112,7 @@ class MainActivity : ComponentActivity() {
                     isDarkTheme = isDarkTheme,
                     pendingOAuthCallbackUri = pendingOAuthCallbackUri,
                     onConsumeOAuthCallback = { pendingOAuthCallbackUri = null },
+                    openUpdateDialogRequest = openUpdateDialogRequest,
                 )
             }
         }
@@ -111,11 +121,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        captureOAuthCallback(intent)
+        captureIncomingIntent(intent)
     }
 
-    private fun captureOAuthCallback(intent: Intent?) {
-        val data = intent?.data ?: return
+    private fun captureIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE_DIALOG, false)) {
+            openUpdateDialogRequest += 1
+            intent.removeExtra(UpdateCheckWorker.EXTRA_OPEN_UPDATE_DIALOG)
+        }
+        val data = intent.data ?: return
         if (data.scheme == SupabaseAuthClient.REDIRECT_SCHEME &&
             data.host == SupabaseAuthClient.REDIRECT_HOST
         ) {
@@ -133,6 +148,7 @@ private fun DepthWallpaperApp(
     isDarkTheme: Boolean,
     pendingOAuthCallbackUri: Uri?,
     onConsumeOAuthCallback: () -> Unit,
+    openUpdateDialogRequest: Int,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -150,7 +166,9 @@ private fun DepthWallpaperApp(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
 
-    LaunchedEffect(Unit) {
+    // Ask for notification permission after the user signs in so they have context.
+    LaunchedEffect(session?.userId) {
+        if (session == null) return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             UpdateCheckWorker.shouldRequestNotificationPermission(context)
         ) {
@@ -159,22 +177,89 @@ private fun DepthWallpaperApp(
         }
     }
 
+    // Foreground check throttled to once every 30 min; uses /api/sync-state first when available.
     LaunchedEffect(Unit) {
-        launch {
-            val syncResult = PackSyncManager.sync(context)
-            if (syncResult.changed) {
-                val refreshed = withContext(Dispatchers.IO) {
-                    WallpaperPacks.invalidateCache()
-                    WallpaperPacks.all(context)
-                }
-                packs = refreshed
+        if (!UpdateCheckWorker.shouldRunForegroundCheck(context)) return@LaunchedEffect
+
+        val savedEtag = UpdateCheckWorker.savedSyncStateEtag(context)
+        val savedPacksVersion = UpdateCheckWorker.savedPacksVersion(context)
+        var shouldCheckPacks = true
+        var shouldCheckUpdate = true
+        var etagToSave: String? = null
+        var packsVersionToSave: String? = null
+
+        when (val stateResult = SyncStateChecker.fetch(etag = savedEtag)) {
+            is SyncStateResult.NotConfigured -> {
+                UpdateCheckWorker.markForegroundCheckCompleted(context)
+                return@LaunchedEffect
+            }
+            is SyncStateResult.NotModified -> {
+                UpdateCheckWorker.markForegroundCheckCompleted(context)
+                return@LaunchedEffect
+            }
+            is SyncStateResult.Updated -> {
+                val state = stateResult.state
+                etagToSave = stateResult.etag
+                packsVersionToSave = state.packsVersion
+                shouldCheckPacks = state.packsVersion == null || state.packsVersion != savedPacksVersion
+                shouldCheckUpdate = state.appVersionCode != null &&
+                    state.appVersionCode > BuildConfig.VERSION_CODE
+            }
+            is SyncStateResult.Unavailable -> {
+                // Fallback when /api/sync-state isn't deployed yet or is temporarily unreachable.
             }
         }
-        launch {
-            val info = AppUpdateChecker.check()
-            if (info != null && (info.forceUpdate || info.versionCode != dismissedUpdateCode)) {
-                pendingUpdate = info
+
+        if (shouldCheckPacks) {
+            launch {
+                val syncResult = PackSyncManager.sync(context)
+                val packsOk = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
+                    syncResult.status != PackSyncManager.SyncStatus.PARTIAL_FAILURE
+                if (syncResult.changed) {
+                    val refreshed = withContext(Dispatchers.IO) {
+                        WallpaperPacks.invalidateCache()
+                        WallpaperPacks.all(context)
+                    }
+                    packs = refreshed
+                }
+                if (packsOk) {
+                    UpdateCheckWorker.saveSyncStateSnapshot(
+                        context = context,
+                        etag = etagToSave,
+                        packsVersion = packsVersionToSave,
+                    )
+                }
             }
+        }
+        if (shouldCheckUpdate) {
+            launch {
+                val info = AppUpdateChecker.check()
+                val nowMs = System.currentTimeMillis()
+                if (info != null &&
+                    SyncStateChecker.isPastNotBefore(info.notBeforeMs, nowMs) &&
+                    (info.forceUpdate || info.versionCode != dismissedUpdateCode)
+                ) {
+                    pendingUpdate = info
+                }
+            }
+        }
+        if (!shouldCheckPacks && !shouldCheckUpdate && etagToSave != null) {
+            UpdateCheckWorker.saveSyncStateSnapshot(
+                context = context,
+                etag = etagToSave,
+                packsVersion = null,
+            )
+        }
+        UpdateCheckWorker.markForegroundCheckCompleted(context)
+    }
+
+    // Re-open the update dialog when the user taps an app update notification.
+    LaunchedEffect(openUpdateDialogRequest) {
+        if (openUpdateDialogRequest <= 0) return@LaunchedEffect
+        dismissedUpdateCode = -1
+        val info = AppUpdateChecker.check()
+        if (info != null && SyncStateChecker.isPastNotBefore(info.notBeforeMs, System.currentTimeMillis())) {
+            pendingUpdate = info
         }
     }
 
@@ -228,13 +313,6 @@ private fun DepthWallpaperApp(
         if (info != null) {
             AppUpdateDialog(
                 info = info,
-                onUpdateNow = {
-                    openUpdateUrl(context, info.apkUrl)
-                    if (!info.forceUpdate) {
-                        dismissedUpdateCode = info.versionCode
-                        pendingUpdate = null
-                    }
-                },
                 onDismiss = {
                     if (!info.forceUpdate) {
                         dismissedUpdateCode = info.versionCode
@@ -404,17 +482,157 @@ private fun DepthWallpaperApp(
     updateDialog()
 }
 
+private sealed class UpdateDialogUiState {
+    data object Idle : UpdateDialogUiState()
+    data class Downloading(val progressPercent: Int?) : UpdateDialogUiState()
+    data object Verifying : UpdateDialogUiState()
+    data class NeedsInstallPermission(val file: File) : UpdateDialogUiState()
+    data class ReadyToInstall(val file: File) : UpdateDialogUiState()
+    data class Error(val message: String, val allowBrowserFallback: Boolean) : UpdateDialogUiState()
+}
+
 @Composable
 private fun AppUpdateDialog(
     info: AppUpdateInfo,
-    onUpdateNow: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var uiState by remember(info.versionCode) {
+        mutableStateOf<UpdateDialogUiState>(UpdateDialogUiState.Idle)
+    }
+    var resumeTick by remember(info.versionCode) { mutableIntStateOf(0) }
+
+    suspend fun verifyAndProceed(file: File, expectedSha256: String?) {
+        uiState = UpdateDialogUiState.Verifying
+        when (val result = ApkUpdateInstaller.verifyFileSha256Async(file, expectedSha256)) {
+            is ApkUpdateInstaller.Sha256Result.Verified -> {
+                if (ApkUpdateInstaller.canRequestPackageInstalls(context)) {
+                    uiState = UpdateDialogUiState.ReadyToInstall(file)
+                    if (!ApkUpdateInstaller.launchInstall(context, file)) {
+                        uiState = UpdateDialogUiState.Error(
+                            message = "Could not open the Android installer for this APK.",
+                            allowBrowserFallback = true,
+                        )
+                    }
+                } else {
+                    uiState = UpdateDialogUiState.NeedsInstallPermission(file)
+                }
+            }
+            is ApkUpdateInstaller.Sha256Result.Mismatch -> {
+                ApkUpdateInstaller.clearDownload(context)
+                uiState = UpdateDialogUiState.Error(
+                    message = "SHA-256 verification failed. The downloaded APK was removed for safety.",
+                    allowBrowserFallback = false,
+                )
+            }
+            is ApkUpdateInstaller.Sha256Result.FileMissing -> {
+                ApkUpdateInstaller.clearDownload(context)
+                uiState = UpdateDialogUiState.Error(
+                    message = "Downloaded APK file is missing. Please try again.",
+                    allowBrowserFallback = true,
+                )
+            }
+            is ApkUpdateInstaller.Sha256Result.ReadError -> {
+                ApkUpdateInstaller.clearDownload(context)
+                uiState = UpdateDialogUiState.Error(
+                    message = result.message,
+                    allowBrowserFallback = true,
+                )
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, info.versionCode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Resume an in-flight download or finish install right after the user toggles Install unknown apps.
+    LaunchedEffect(info.versionCode, resumeTick) {
+        val current = uiState
+        if (current is UpdateDialogUiState.NeedsInstallPermission) {
+            if (ApkUpdateInstaller.canRequestPackageInstalls(context)) {
+                uiState = UpdateDialogUiState.ReadyToInstall(current.file)
+                ApkUpdateInstaller.launchInstall(context, current.file)
+            }
+            return@LaunchedEffect
+        }
+        if (current is UpdateDialogUiState.Verifying || current is UpdateDialogUiState.ReadyToInstall) {
+            return@LaunchedEffect
+        }
+        when (val status = ApkUpdateInstaller.queryStatus(context, info.versionCode)) {
+            is ApkUpdateInstaller.DownloadStatus.Downloading -> {
+                uiState = UpdateDialogUiState.Downloading(status.progressPercent)
+            }
+            is ApkUpdateInstaller.DownloadStatus.Complete -> {
+                verifyAndProceed(status.file, info.apkSha256 ?: status.expectedSha256)
+            }
+            is ApkUpdateInstaller.DownloadStatus.Failed -> {
+                if (current is UpdateDialogUiState.Downloading) {
+                    uiState = UpdateDialogUiState.Error(
+                        message = status.message,
+                        allowBrowserFallback = true,
+                    )
+                }
+            }
+            is ApkUpdateInstaller.DownloadStatus.Idle -> Unit
+        }
+    }
+
+    // Poll DownloadManager while downloading so the progress bar updates smoothly.
+    val isDownloading = uiState is UpdateDialogUiState.Downloading
+    LaunchedEffect(info.versionCode, isDownloading) {
+        if (!isDownloading) return@LaunchedEffect
+        while (true) {
+            delay(500L)
+            when (val status = ApkUpdateInstaller.queryStatus(context, info.versionCode)) {
+                is ApkUpdateInstaller.DownloadStatus.Downloading -> {
+                    uiState = UpdateDialogUiState.Downloading(status.progressPercent)
+                }
+                is ApkUpdateInstaller.DownloadStatus.Complete -> {
+                    verifyAndProceed(status.file, info.apkSha256 ?: status.expectedSha256)
+                    break
+                }
+                is ApkUpdateInstaller.DownloadStatus.Failed -> {
+                    uiState = UpdateDialogUiState.Error(
+                        message = status.message,
+                        allowBrowserFallback = true,
+                    )
+                    break
+                }
+                is ApkUpdateInstaller.DownloadStatus.Idle -> {
+                    uiState = UpdateDialogUiState.Idle
+                    break
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val id = ApkUpdateInstaller.startDownload(context, info)
+        if (id != null) {
+            uiState = UpdateDialogUiState.Downloading(progressPercent = null)
+        } else {
+            openUpdateUrl(context, info.apkUrl)
+            if (!info.forceUpdate) onDismiss()
+        }
+    }
+
+    val state = uiState
+    val allowDismiss = !info.forceUpdate && state !is UpdateDialogUiState.Verifying
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (allowDismiss) onDismiss() },
         properties = DialogProperties(
-            dismissOnBackPress = !info.forceUpdate,
-            dismissOnClickOutside = !info.forceUpdate,
+            dismissOnBackPress = allowDismiss,
+            dismissOnClickOutside = allowDismiss,
         ),
         title = { Text("Update available (${info.versionName})") },
         text = {
@@ -430,19 +648,120 @@ private fun AppUpdateDialog(
                     text = info.releaseNotes ?: "A newer version of Auradepth is ready to install.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                when (state) {
+                    is UpdateDialogUiState.Downloading -> {
+                        val label = state.progressPercent?.let { "Downloading... $it%" }
+                            ?: "Downloading..."
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (state.progressPercent != null) {
+                            LinearProgressIndicator(
+                                progress = { state.progressPercent / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    is UpdateDialogUiState.Verifying -> {
+                        Text(
+                            text = "Verifying download integrity (SHA-256)...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    is UpdateDialogUiState.NeedsInstallPermission -> {
+                        Text(
+                            text = "Allow \"Install unknown apps\" for Auradepth to install this update.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    is UpdateDialogUiState.ReadyToInstall -> {
+                        Text(
+                            text = "Download verified. Tap Install update to finish.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    is UpdateDialogUiState.Error -> {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    is UpdateDialogUiState.Idle -> Unit
+                }
             }
         },
         confirmButton = {
-            Button(onClick = onUpdateNow) {
-                Text("Update now")
+            when (state) {
+                is UpdateDialogUiState.Idle -> {
+                    Button(onClick = ::startUpdateDownload) {
+                        Text("Update now")
+                    }
+                }
+                is UpdateDialogUiState.Downloading -> {
+                    Button(onClick = {}, enabled = false) {
+                        Text(state.progressPercent?.let { "$it%" } ?: "Downloading")
+                    }
+                }
+                is UpdateDialogUiState.Verifying -> {
+                    Button(onClick = {}, enabled = false) {
+                        Text("Verifying")
+                    }
+                }
+                is UpdateDialogUiState.NeedsInstallPermission -> {
+                    Button(
+                        onClick = {
+                            if (!ApkUpdateInstaller.openUnknownAppsSettings(context)) {
+                                uiState = UpdateDialogUiState.Error(
+                                    message = "Open Settings > Apps > Auradepth > Install unknown apps.",
+                                    allowBrowserFallback = true,
+                                )
+                            }
+                        },
+                    ) {
+                        Text("Allow installs")
+                    }
+                }
+                is UpdateDialogUiState.ReadyToInstall -> {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                verifyAndProceed(state.file, info.apkSha256)
+                            }
+                        },
+                    ) {
+                        Text("Install update")
+                    }
+                }
+                is UpdateDialogUiState.Error -> {
+                    Button(onClick = ::startUpdateDownload) {
+                        Text("Try again")
+                    }
+                }
             }
         },
-        dismissButton = if (info.forceUpdate) {
-            null
-        } else {
-            {
-                TextButton(onClick = onDismiss) {
-                    Text("Later")
+        dismissButton = when {
+            state is UpdateDialogUiState.Error && state.allowBrowserFallback -> {
+                {
+                    TextButton(onClick = { openUpdateUrl(context, info.apkUrl) }) {
+                        Text("Browser")
+                    }
+                }
+            }
+            info.forceUpdate || state is UpdateDialogUiState.Verifying -> null
+            else -> {
+                {
+                    TextButton(onClick = onDismiss) {
+                        Text("Later")
+                    }
                 }
             }
         },
