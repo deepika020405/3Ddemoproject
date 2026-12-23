@@ -24,6 +24,7 @@ data class AppUpdateInfo(
     val apkSize: String?,
     val releaseNotes: String?,
     val forceUpdate: Boolean,
+    val apkSha256: String? = null,
 )
 
 object AppUpdateChecker {
@@ -41,6 +42,7 @@ object AppUpdateChecker {
         releaseNotes: String?,
         forceUpdate: Boolean,
         currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        apkSha256: String? = null,
     ): AppUpdateInfo? {
         if (remoteVersionCode == null || remoteVersionCode <= currentVersionCode) return null
         val cleanUrl = apkUrl?.trim()?.takeIf { it.startsWith("https://") } ?: return null
@@ -52,6 +54,7 @@ object AppUpdateChecker {
             apkSize = apkSize?.trim()?.takeIf { it.isNotEmpty() },
             releaseNotes = releaseNotes?.trim()?.takeIf { it.isNotEmpty() },
             forceUpdate = forceUpdate,
+            apkSha256 = apkSha256?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -75,6 +78,7 @@ object AppUpdateChecker {
                 releaseNotes = json.nonBlankString("releaseNotes"),
                 forceUpdate = json.optBoolean("forceUpdate", false),
                 currentVersionCode = currentVersionCode,
+                apkSha256 = json.nonBlankString("apkSha256"),
             )
         } catch (e: Exception) {
             Log.w(TAG, "could not parse /api/app-update response", e)

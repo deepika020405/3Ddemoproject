@@ -54,6 +54,12 @@ class PackSyncAndUpdateTest {
         assertEquals("Line 1\nLine 2", parsed.releaseNotes)
         assertTrue(parsed.forceUpdate)
 
+        val parsedHash = AppUpdateChecker.parseUpdate(
+            """{"versionCode":3,"apkUrl":"https://example.com/a.apk","apkSha256":"  ${"a".repeat(64)}  "}""",
+            currentVersionCode = 1,
+        )
+        assertEquals("a".repeat(64), parsedHash?.apkSha256)
+
         // Same or lower integer versionCode yields no update.
         assertNull(
             AppUpdateChecker.evaluateUpdate(2, "1.1.0", "https://example.com/a.apk", null, null, false, 2),
