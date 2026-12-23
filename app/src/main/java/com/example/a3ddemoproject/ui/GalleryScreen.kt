@@ -274,8 +274,8 @@ private fun LiveHeroBanner(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val thumbnail = remember(pack.id) {
-        WallpaperPacks.loadThumbnail(context.assets, pack.id)?.asImageBitmap()
+    val thumbnail = remember(pack.id, pack.updatedAt) {
+        WallpaperPacks.loadThumbnail(context, pack.id)?.asImageBitmap()
     }
 
     Card(
@@ -439,9 +439,9 @@ private fun CategoryFolderCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val previewPacks = remember(category.id) { category.packs.take(4) }
-    val thumbnails = remember(category.id) {
-        previewPacks.map { WallpaperPacks.loadThumbnail(context.assets, it.id)?.asImageBitmap() }
+    val previewPacks = remember(category.id, category.packs) { category.packs.take(4) }
+    val thumbnails = remember(category.id, previewPacks) {
+        previewPacks.map { WallpaperPacks.loadThumbnail(context, it.id)?.asImageBitmap() }
     }
 
     val folderTabColor = if (hasLivePack) {
@@ -563,8 +563,8 @@ private fun PackCard(
 ) {
     val context = LocalContext.current
     // 180px-wide thumbnails, decoded as the cell scrolls into view.
-    val thumbnail = remember(pack.id) {
-        WallpaperPacks.loadThumbnail(context.assets, pack.id)?.asImageBitmap()
+    val thumbnail = remember(pack.id, pack.updatedAt) {
+        WallpaperPacks.loadThumbnail(context, pack.id)?.asImageBitmap()
     }
 
     Card(

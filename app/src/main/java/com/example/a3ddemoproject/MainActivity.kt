@@ -1,28 +1,37 @@
 package com.example.a3ddemoproject
 
+import android.Manifest
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -52,7 +62,11 @@ import com.example.a3ddemoproject.ui.GalleryScreen
 import com.example.a3ddemoproject.ui.PreviewScreen
 import com.example.a3ddemoproject.ui.ProfileScreen
 import com.example.a3ddemoproject.ui.theme._3DdemoprojectTheme
+import com.example.a3ddemoproject.update.AppUpdateChecker
+import com.example.a3ddemoproject.update.AppUpdateInfo
+import com.example.a3ddemoproject.update.UpdateCheckWorker
 import com.example.a3ddemoproject.wallpaper.DepthWallpaperService
+import com.example.a3ddemoproject.wallpaper.PackSyncManager
 import com.example.a3ddemoproject.wallpaper.WallpaperClearHelper
 import com.example.a3ddemoproject.wallpaper.WallpaperConfig
 import com.example.a3ddemoproject.wallpaper.WallpaperPack
@@ -60,6 +74,7 @@ import com.example.a3ddemoproject.wallpaper.WallpaperPacks
 import com.example.a3ddemoproject.wallpaper.WallpaperStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var pendingOAuthCallbackUri by mutableStateOf<Uri?>(null)
@@ -73,6 +88,8 @@ class MainActivity : ComponentActivity() {
         )
         enableEdgeToEdge()
         captureOAuthCallback(intent)
+        UpdateCheckWorker.ensureChannel(this)
+        UpdateCheckWorker.enqueue(this)
         val store = WallpaperStore(this)
         val authStore = AuthStore(this)
         val authClient = SupabaseAuthClient()
@@ -125,6 +142,41 @@ private fun DepthWallpaperApp(
     var blockedMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var blockedEmail by rememberSaveable { mutableStateOf("") }
     var resumeCheckTick by remember { mutableIntStateOf(0) }
+    var packs by remember { mutableStateOf(WallpaperPacks.all(context)) }
+    var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var dismissedUpdateCode by rememberSaveable { mutableIntStateOf(-1) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            UpdateCheckWorker.shouldRequestNotificationPermission(context)
+        ) {
+            UpdateCheckWorker.markNotificationPermissionRequested(context)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        launch {
+            val syncResult = PackSyncManager.sync(context)
+            if (syncResult.changed) {
+                val refreshed = withContext(Dispatchers.IO) {
+                    WallpaperPacks.invalidateCache()
+                    WallpaperPacks.all(context)
+                }
+                packs = refreshed
+            }
+        }
+        launch {
+            val info = AppUpdateChecker.check()
+            if (info != null && (info.forceUpdate || info.versionCode != dismissedUpdateCode)) {
+                pendingUpdate = info
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -171,6 +223,28 @@ private fun DepthWallpaperApp(
         }
     }
 
+    val updateDialog: @Composable () -> Unit = {
+        val info = pendingUpdate
+        if (info != null) {
+            AppUpdateDialog(
+                info = info,
+                onUpdateNow = {
+                    openUpdateUrl(context, info.apkUrl)
+                    if (!info.forceUpdate) {
+                        dismissedUpdateCode = info.versionCode
+                        pendingUpdate = null
+                    }
+                },
+                onDismiss = {
+                    if (!info.forceUpdate) {
+                        dismissedUpdateCode = info.versionCode
+                        pendingUpdate = null
+                    }
+                },
+            )
+        }
+    }
+
     val currentSession = session
     if (currentSession == null) {
         AuthScreen(
@@ -187,14 +261,14 @@ private fun DepthWallpaperApp(
                 session = newSession
             },
         )
+        updateDialog()
         return
     }
 
-    val packs = remember { WallpaperPacks.all(context.assets) }
     val categories = remember(packs) { WallpaperPacks.groupedByCategory(packs) }
 
     var selectedPackId by remember { mutableStateOf(store.selectedPackId) }
-    var tunedPackIds by remember {
+    var tunedPackIds by remember(packs) {
         mutableStateOf(packs.filter { store.hasOverride(it.id) }.map { it.id }.toSet())
     }
     // Saveable, so rotating the phone doesn't throw you back to the folder list.
@@ -292,13 +366,14 @@ private fun DepthWallpaperApp(
                 )
             }
         }
+        updateDialog()
         return
     }
 
     BackHandler { openPackId = null }
 
-    val initialConfig = remember(pack.id, tunedPackIds) { store.configFor(pack.id) }
-    val shippedConfig = remember(pack.id) { store.shippedConfigFor(pack.id) }
+    val initialConfig = remember(pack.id, tunedPackIds, pack.updatedAt) { store.configFor(pack.id) }
+    val shippedConfig = remember(pack.id, pack.updatedAt) { store.shippedConfigFor(pack.id) }
 
     PreviewScreen(
         pack = pack,
@@ -326,6 +401,60 @@ private fun DepthWallpaperApp(
             toast(context, "Back to the shipped config")
         },
     )
+    updateDialog()
+}
+
+@Composable
+private fun AppUpdateDialog(
+    info: AppUpdateInfo,
+    onUpdateNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = !info.forceUpdate,
+            dismissOnClickOutside = !info.forceUpdate,
+        ),
+        title = { Text("Update available (${info.versionName})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!info.apkSize.isNullOrBlank()) {
+                    Text(
+                        text = "Download size: ${info.apkSize}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = info.releaseNotes ?: "A newer version of Auradepth is ready to install.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onUpdateNow) {
+                Text("Update now")
+            }
+        },
+        dismissButton = if (info.forceUpdate) {
+            null
+        } else {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text("Later")
+                }
+            }
+        },
+    )
+}
+
+private fun openUpdateUrl(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(context, "No browser available to open the download link", Toast.LENGTH_LONG).show()
+    }
 }
 
 /** Only stores an override when the values actually differ from what shipped. */

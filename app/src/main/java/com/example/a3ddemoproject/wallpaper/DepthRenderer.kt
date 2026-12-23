@@ -1,6 +1,6 @@
 package com.example.a3ddemoproject.wallpaper
 
-import android.content.res.AssetManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -20,7 +20,9 @@ import java.nio.FloatBuffer
  * the textures are replaced on the next [applyPendingPack], which must run on the GL thread.
  * Every other method also needs the GL thread with the context current.
  */
-class DepthRenderer(private val assets: AssetManager) {
+class DepthRenderer(context: Context) {
+
+    private val appContext = context.applicationContext
 
     private var program = 0
     private var imageTexture = 0
@@ -38,6 +40,9 @@ class DepthRenderer(private val assets: AssetManager) {
 
     @Volatile
     private var pendingPackId: String? = null
+
+    @Volatile
+    private var forceReload = false
 
     private var imageWidth = 1
     private var imageHeight = 1
@@ -105,7 +110,8 @@ class DepthRenderer(private val assets: AssetManager) {
         }
 
     /** Queue a pack to load. Safe from any thread; takes effect on the next frame. */
-    fun requestPack(packId: String) {
+    fun requestPack(packId: String, force: Boolean = false) {
+        if (force) forceReload = true
         pendingPackId = packId
     }
 
@@ -115,7 +121,7 @@ class DepthRenderer(private val assets: AssetManager) {
     /** Compiles the shader program. Textures come later, with the pack. */
     fun setup() {
         supportsMipmaps = supportsEs3Mipmaps()
-        val fragmentSource = assets.open("shaders/parallax.frag")
+        val fragmentSource = appContext.assets.open("shaders/parallax.frag")
             .use { it.readBytes().decodeToString() }
         program = buildProgram(VERTEX_SHADER, fragmentSource)
 
@@ -185,10 +191,12 @@ class DepthRenderer(private val assets: AssetManager) {
      */
     fun applyPendingPack(): Boolean {
         val wanted = pendingPackId ?: return false
-        if (wanted == loadedPackId) {
+        val force = forceReload
+        if (wanted == loadedPackId && !force) {
             pendingPackId = null
             return false
         }
+        forceReload = false
 
         val previousImage = imageTexture
         val previousDepth = depthTexture
@@ -216,9 +224,13 @@ class DepthRenderer(private val assets: AssetManager) {
                 depth.recycle()
             }
 
-            val bg = try {
-                decodeFlipped(WallpaperPacks.bgPath(wanted))
-            } catch (_: FileNotFoundException) {
+            val bg = if (WallpaperPacks.shouldLoadBg(appContext, wanted)) {
+                try {
+                    decodeFlipped(WallpaperPacks.bgPath(wanted))
+                } catch (_: FileNotFoundException) {
+                    null
+                }
+            } else {
                 null
             }
             if (bg != null) {
@@ -400,7 +412,8 @@ class DepthRenderer(private val assets: AssetManager) {
             inScaled = false
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = assets.open(path).use { BitmapFactory.decodeStream(it, null, options) }
+        val decoded = WallpaperPacks.openPackStream(appContext, path)
+            .use { BitmapFactory.decodeStream(it, null, options) }
             ?: error("could not decode $path")
 
         val flip = Matrix().apply { postScale(1f, -1f) }

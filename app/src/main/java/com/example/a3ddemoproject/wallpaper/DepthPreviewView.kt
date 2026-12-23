@@ -24,7 +24,7 @@ import javax.microedition.khronos.opengles.GL10
  */
 class DepthPreviewView(context: Context) : GLSurfaceView(context) {
 
-    private val depthRenderer = DepthRenderer(context.assets)
+    private val depthRenderer = DepthRenderer(context)
     private val motion = MotionController()
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager

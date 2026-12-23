@@ -100,7 +100,7 @@ class DepthWallpaperService : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             if (glFailed) return
-            val created = DepthRenderer(assets).apply { requestPack(packId) }
+            val created = DepthRenderer(this@DepthWallpaperService).apply { requestPack(packId) }
             renderer = created
             renderThread = GlRenderThread(holder, created, this).also {
                 it.start()
@@ -209,6 +209,8 @@ class DepthWallpaperService : WallpaperService() {
                 renderer?.requestPack(packId)
                 // Replay the unlock zoom so the new wallpaper eases in.
                 visibleSinceMs = SystemClock.elapsedRealtime()
+            } else if (key == WallpaperStore.KEY_ACTIVE_PACK_REVISION) {
+                renderer?.requestPack(packId, force = true)
             }
             renderThread?.requestRender()
         }

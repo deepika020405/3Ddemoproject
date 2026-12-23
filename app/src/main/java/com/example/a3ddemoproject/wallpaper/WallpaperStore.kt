@@ -2,7 +2,6 @@ package com.example.a3ddemoproject.wallpaper
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.res.AssetManager
 
 /**
  * Which pack is live, plus any values tuned on the device.
@@ -12,26 +11,31 @@ import android.content.res.AssetManager
  */
 class WallpaperStore(context: Context) {
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    private val appContext: Context = context.applicationContext
 
-    private val assets: AssetManager = context.applicationContext.assets
+    private val prefs: SharedPreferences =
+        appContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     var selectedPackId: String
         get() = prefs.getString(KEY_SELECTED, null)
-            ?: WallpaperPacks.firstId(assets)
+            ?: WallpaperPacks.firstId(appContext)
         set(value) = prefs.edit().putString(KEY_SELECTED, value).apply()
 
-    /** The pack's shipped config with the device's tuned values merged over it. */
+    /** The pack's shipped/synced config with the device's tuned values merged over it. */
     fun configFor(packId: String): WallpaperConfig {
         val shipped = shippedConfigFor(packId)
         val override = prefs.getString(overrideKey(packId), null) ?: return shipped
         return WallpaperConfig.parse(override, shipped)
     }
 
-    /** The pack's shipped config, ignoring anything tuned on the device. */
+    /** The pack's shipped/synced config, ignoring anything tuned on the device. */
     fun shippedConfigFor(packId: String): WallpaperConfig =
-        WallpaperConfig.forPack(assets, packId)
+        WallpaperConfig.forPack(appContext, packId)
+
+    /** Notifies the running wallpaper service when sync updates the active pack's files/config. */
+    fun recordActivePackRevision(revision: String) {
+        prefs.edit().putString(KEY_ACTIVE_PACK_REVISION, revision).apply()
+    }
 
     fun hasOverride(packId: String): Boolean = prefs.contains(overrideKey(packId))
 
@@ -56,10 +60,13 @@ class WallpaperStore(context: Context) {
     companion object {
         private const val NAME = "depth_wallpaper"
         const val KEY_SELECTED = "selected_pack"
+        const val KEY_ACTIVE_PACK_REVISION = "active_pack_revision"
         private const val KEY_OVERRIDE_PREFIX = "config_"
 
         /** True for any key the wallpaper service should reload on. */
         fun affectsWallpaper(key: String?): Boolean =
-            key == KEY_SELECTED || (key?.startsWith(KEY_OVERRIDE_PREFIX) == true)
+            key == KEY_SELECTED ||
+                key == KEY_ACTIVE_PACK_REVISION ||
+                (key?.startsWith(KEY_OVERRIDE_PREFIX) == true)
     }
 }

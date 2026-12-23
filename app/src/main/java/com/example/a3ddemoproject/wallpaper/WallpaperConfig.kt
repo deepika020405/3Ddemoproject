@@ -1,5 +1,6 @@
 package com.example.a3ddemoproject.wallpaper
 
+import android.content.Context
 import android.content.res.AssetManager
 import android.util.Log
 import kotlin.math.ceil
@@ -231,6 +232,21 @@ data class WallpaperConfig(
             val t = (ms / UNLOCK_ZOOM_MS).coerceIn(0f, 1f)
             val remaining = 1f - t
             return 1f + unlockZoom * remaining * remaining * remaining
+        }
+
+        /**
+         * The pack's config, cache-first (`filesDir/wallpapers/<id>/config.json` before
+         * bundled `assets/wallpapers/<id>/config.json`).
+         */
+        fun forPack(context: Context, packId: String): WallpaperConfig {
+            val path = WallpaperPacks.configPath(packId)
+            val text = try {
+                WallpaperPacks.openPackStream(context, path).use { it.readBytes().decodeToString() }
+            } catch (e: Exception) {
+                Log.w(TAG, "no $path, using the defaults", e)
+                return WallpaperConfig()
+            }
+            return parse(text, WallpaperConfig())
         }
 
         /**

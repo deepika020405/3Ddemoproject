@@ -1,13 +1,17 @@
 package com.example.a3ddemoproject.wallpaper
 
+import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.util.Locale
 import org.json.JSONArray
 
-/** One wallpaper pack, as listed in `assets/wallpapers/index.json`. */
+/** One wallpaper pack, from `filesDir/wallpapers/manifest.json` or bundled `assets/wallpapers/index.json`. */
 data class WallpaperPack(
     val id: String,
     val title: String,
@@ -16,6 +20,7 @@ data class WallpaperPack(
     val category: String = WallpaperPacks.categoryFor(id),
     val hasBg: Boolean = false,
     val hasLoop: Boolean = false,
+    val updatedAt: String = "",
 ) {
     val aspect: Float get() = if (height > 0) width.toFloat() / height.toFloat() else 9f / 16f
 }
@@ -28,12 +33,11 @@ data class WallpaperCategory(
 )
 
 /**
- * Reads the pack index that ships with the app.
+ * Reads the wallpaper pack list and opens pack files cache-first (`filesDir/wallpapers/<id>/`
+ * before bundled `assets/wallpapers/<id>/`).
  *
- * A pack is `image.webp` + `depth.png` + `thumb.webp` + `config.json` (plus optional
- * `bg.webp` / `loop.mp4`) in `assets/wallpapers/<id>/`, copied from `public/packs/<id>/`.
- * [WallpaperConfig.forPack] reads the shipped config; anything tuned on the device is
- * kept separately by [WallpaperStore] as an override.
+ * Once a server sync succeeds, [all] returns the server's published list so unpublished packs
+ * disappear from the picker while `assets/` stays as the offline fallback.
  */
 object WallpaperPacks {
 
@@ -42,7 +46,13 @@ object WallpaperPacks {
     private const val INDEX = "$DIR/index.json"
 
     @Volatile
-    private var cached: List<WallpaperPack>? = null
+    private var cachedAssets: List<WallpaperPack>? = null
+
+    @Volatile
+    private var cachedResolved: List<WallpaperPack>? = null
+
+    @Volatile
+    private var cachedManifestById: Map<String, PackSyncManager.ManifestPack>? = null
 
     fun imagePath(packId: String) = "$DIR/$packId/image.webp"
 
@@ -56,8 +66,34 @@ object WallpaperPacks {
 
     fun configPath(packId: String) = "$DIR/$packId/config.json"
 
+    /** Drop in-memory pack list caches after a successful sync. */
+    fun invalidateCache() {
+        synchronized(this) {
+            cachedResolved = null
+            cachedManifestById = null
+        }
+    }
+
+    /** Cache-first list: synced server manifest when present, otherwise bundled `assets/`. */
+    fun all(context: Context): List<WallpaperPack> =
+        cachedResolved ?: synchronized(this) {
+            cachedResolved ?: run {
+                val manifest = PackSyncManager.readManifest(context.applicationContext)
+                if (manifest != null && manifest.packs.isNotEmpty()) {
+                    cachedManifestById = manifest.packs.associateBy { it.id }
+                    manifest.packs.map { it.toWallpaperPack() }
+                } else {
+                    cachedManifestById = null
+                    all(context.applicationContext.assets)
+                }.also { cachedResolved = it }
+            }
+        }
+
     fun all(assets: AssetManager): List<WallpaperPack> =
-        cached ?: synchronized(this) { cached ?: read(assets).also { cached = it } }
+        cachedAssets ?: synchronized(this) { cachedAssets ?: read(assets).also { cachedAssets = it } }
+
+    fun firstId(context: Context): String =
+        all(context).firstOrNull()?.id ?: FALLBACK_ID
 
     fun firstId(assets: AssetManager): String =
         all(assets).firstOrNull()?.id ?: FALLBACK_ID
@@ -68,12 +104,61 @@ object WallpaperPacks {
         return packs.firstOrNull { it.id == id } ?: packs.firstOrNull()
     }
 
-    /** The small 180x320 preview image used by the gallery grid. */
-    fun loadThumbnail(assets: AssetManager, packId: String): Bitmap? = try {
-        assets.open(thumbnailPath(packId)).use { BitmapFactory.decodeStream(it) }
+    /**
+     * Opens a pack file from internal storage (`filesDir/wallpapers/...`) if downloaded,
+     * falling back to bundled `assets/wallpapers/...`.
+     */
+    fun openPackStream(context: Context, path: String): InputStream {
+        val localFile = File(context.applicationContext.filesDir, path)
+        if (localFile.isFile) {
+            return FileInputStream(localFile)
+        }
+        return context.applicationContext.assets.open(path)
+    }
+
+    /**
+     * Whether a pack should load `bg.webp`. If the pack is tracked in the server manifest,
+     * the server's `bg` field is authoritative (`bg: null` means `uHasBg = 0`, even if an
+     * older bundled `assets/` copy has a `bg.webp`).
+     */
+    fun shouldLoadBg(context: Context, packId: String): Boolean {
+        val appContext = context.applicationContext
+        val manifestMap = cachedManifestById ?: run {
+            all(appContext)
+            cachedManifestById
+        }
+        val manifestPack = manifestMap?.get(packId)
+        if (manifestPack != null) {
+            return manifestPack.hasBg
+        }
+        return File(appContext.filesDir, bgPath(packId)).isFile ||
+            hasAsset(appContext.assets, bgPath(packId))
+    }
+
+    /** The small preview thumbnail used by the gallery grid (cache-first, no density scaling). */
+    fun loadThumbnail(context: Context, packId: String): Bitmap? = try {
+        val options = BitmapFactory.Options().apply { inScaled = false }
+        openPackStream(context, thumbnailPath(packId)).use {
+            BitmapFactory.decodeStream(it, null, options)
+        }
     } catch (e: Exception) {
         Log.w(TAG, "no thumbnail for $packId", e)
         null
+    }
+
+    /** The small 180x320 preview image used by the gallery grid (assets only). */
+    fun loadThumbnail(assets: AssetManager, packId: String): Bitmap? = try {
+        val options = BitmapFactory.Options().apply { inScaled = false }
+        assets.open(thumbnailPath(packId)).use { BitmapFactory.decodeStream(it, null, options) }
+    } catch (e: Exception) {
+        Log.w(TAG, "no thumbnail for $packId", e)
+        null
+    }
+
+    private fun hasAsset(assets: AssetManager, path: String): Boolean = try {
+        assets.open(path).use { true }
+    } catch (_: Exception) {
+        false
     }
 
     /** Derives a normalized category id from an explicit field or the `<category>-...` pack id. */
