@@ -1,7 +1,10 @@
 package com.example.a3ddemoproject
 
+import com.example.a3ddemoproject.update.ApkUpdateInstaller
 import com.example.a3ddemoproject.update.AppUpdateChecker
+import com.example.a3ddemoproject.update.SyncStateChecker
 import com.example.a3ddemoproject.wallpaper.PackSyncManager
+import java.io.File
 import com.example.a3ddemoproject.wallpaper.PackSyncManager.ManifestPack
 import com.example.a3ddemoproject.wallpaper.PackSyncManager.PackManifest
 import com.example.a3ddemoproject.wallpaper.PackSyncManager.RemotePackFiles
@@ -53,12 +56,6 @@ class PackSyncAndUpdateTest {
         assertEquals("24 MB", parsed.apkSize)
         assertEquals("Line 1\nLine 2", parsed.releaseNotes)
         assertTrue(parsed.forceUpdate)
-
-        val parsedHash = AppUpdateChecker.parseUpdate(
-            """{"versionCode":3,"apkUrl":"https://example.com/a.apk","apkSha256":"  ${"a".repeat(64)}  "}""",
-            currentVersionCode = 1,
-        )
-        assertEquals("a".repeat(64), parsedHash?.apkSha256)
 
         // Same or lower integer versionCode yields no update.
         assertNull(
@@ -169,5 +166,94 @@ class PackSyncAndUpdateTest {
                 activePackId = "pack-a",
             ),
         )
+    }
+
+    @Test
+    fun syncStateChecker_parsesFieldsNotBeforeAndThrottle() {
+        val validSha = "A".repeat(64)
+        val parsed = SyncStateChecker.evaluateSyncState(
+            packsVersion = " v42 ",
+            appVersionCode = 6,
+            notBefore = "2026-12-23T10:35:00Z",
+        )
+        assertNotNull(parsed)
+        assertEquals("v42", parsed!!.packsVersion)
+        assertEquals(6, parsed.appVersionCode)
+        assertNotNull(parsed.notBeforeMs)
+
+        // Offset ISO timestamp and epoch millis are also supported.
+        assertNotNull(SyncStateChecker.parseNotBeforeMillis("2026-12-23T16:05:00+05:30"))
+        assertEquals(1_700_000_000_000L, SyncStateChecker.parseNotBeforeMillis(1_700_000_000_000L))
+        assertNull(SyncStateChecker.parseNotBeforeMillis("not-a-date"))
+
+        // SHA-256 normalization requires exact 64 hex chars.
+        assertEquals("a".repeat(64), SyncStateChecker.normalizeSha256(" $validSha "))
+        assertNull(SyncStateChecker.normalizeSha256("1234"))
+
+        // Empty payload is rejected.
+        assertNull(SyncStateChecker.evaluateSyncState(null, null, null))
+        assertNull(SyncStateChecker.evaluateSyncState(" ", 0, null))
+
+        // notBefore gate and 30-min throttle.
+        val now = 1_700_000_000_000L
+        assertFalse(SyncStateChecker.isPastNotBefore(now + 60_000L, now))
+        assertTrue(SyncStateChecker.isPastNotBefore(now - 1L, now))
+        assertTrue(SyncStateChecker.isPastNotBefore(null, now))
+
+        assertTrue(SyncStateChecker.isThrottleExpired(0L, now))
+        assertFalse(SyncStateChecker.isThrottleExpired(now - 10 * 60_000L, now))
+        assertTrue(SyncStateChecker.isThrottleExpired(now - 31 * 60_000L, now))
+
+        // AppUpdateChecker keeps normalized sha256 and notBeforeMs.
+        val update = AppUpdateChecker.evaluateUpdate(
+            remoteVersionCode = 6,
+            versionName = "1.1.4",
+            apkUrl = "https://github.com/deepika020405/3Ddemoproject/releases/download/v1.1.4/app.apk",
+            apkSize = "28 MB",
+            releaseNotes = "Fixes",
+            forceUpdate = false,
+            currentVersionCode = 5,
+            apkSha256 = validSha,
+            notBeforeMs = now + 300_000L,
+        )
+        assertEquals("a".repeat(64), update?.apkSha256)
+        assertEquals(now + 300_000L, update?.notBeforeMs)
+        assertNull(AppUpdateChecker.parseUpdate("null", currentVersionCode = 5))
+        assertNull(AppUpdateChecker.parseUpdate("   ", currentVersionCode = 5))
+    }
+
+    @Test
+    fun apkUpdateInstaller_verifiesSha256AndDeletesOnMismatch() {
+        val tempFile = File.createTempFile("auradepth_test_", ".apk")
+        try {
+            tempFile.writeText("auradepth-apk-bytes")
+            val actualHash = ApkUpdateInstaller.computeSha256Hex(tempFile)
+            assertEquals(64, actualHash.length)
+
+            // Matching hash (case-insensitive) succeeds and keeps file.
+            val ok = ApkUpdateInstaller.verifyFileSha256(tempFile, actualHash.uppercase())
+            assertTrue(ok is ApkUpdateInstaller.Sha256Result.Verified)
+            assertTrue((ok as ApkUpdateInstaller.Sha256Result.Verified).hashProvided)
+            assertTrue(tempFile.exists())
+
+            // Missing hash still succeeds with hashProvided = false.
+            val noHash = ApkUpdateInstaller.verifyFileSha256(tempFile, null)
+            assertTrue(noHash is ApkUpdateInstaller.Sha256Result.Verified)
+            assertFalse((noHash as ApkUpdateInstaller.Sha256Result.Verified).hashProvided)
+
+            // Mismatch deletes the file immediately so it cannot be installed.
+            val bad = ApkUpdateInstaller.verifyFileSha256(tempFile, "0".repeat(64))
+            assertTrue(bad is ApkUpdateInstaller.Sha256Result.Mismatch)
+            assertFalse(tempFile.exists())
+
+            // Missing file reports FileMissing.
+            assertTrue(
+                ApkUpdateInstaller.verifyFileSha256(tempFile, actualHash) is
+                    ApkUpdateInstaller.Sha256Result.FileMissing,
+            )
+            assertEquals("Auradepth-v6.apk", ApkUpdateInstaller.apkFileNameFor(6))
+        } finally {
+            tempFile.delete()
+        }
     }
 }

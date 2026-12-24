@@ -25,6 +25,7 @@ data class AppUpdateInfo(
     val releaseNotes: String?,
     val forceUpdate: Boolean,
     val apkSha256: String? = null,
+    val notBeforeMs: Long? = null,
 )
 
 object AppUpdateChecker {
@@ -43,6 +44,7 @@ object AppUpdateChecker {
         forceUpdate: Boolean,
         currentVersionCode: Int = BuildConfig.VERSION_CODE,
         apkSha256: String? = null,
+        notBeforeMs: Long? = null,
     ): AppUpdateInfo? {
         if (remoteVersionCode == null || remoteVersionCode <= currentVersionCode) return null
         val cleanUrl = apkUrl?.trim()?.takeIf { it.startsWith("https://") } ?: return null
@@ -54,7 +56,8 @@ object AppUpdateChecker {
             apkSize = apkSize?.trim()?.takeIf { it.isNotEmpty() },
             releaseNotes = releaseNotes?.trim()?.takeIf { it.isNotEmpty() },
             forceUpdate = forceUpdate,
-            apkSha256 = apkSha256?.trim()?.takeIf { it.isNotEmpty() },
+            apkSha256 = SyncStateChecker.normalizeSha256(apkSha256),
+            notBeforeMs = notBeforeMs?.takeIf { it > 0L },
         )
     }
 
@@ -63,8 +66,10 @@ object AppUpdateChecker {
         text: String,
         currentVersionCode: Int = BuildConfig.VERSION_CODE,
     ): AppUpdateInfo? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
         return try {
-            val json = JSONObject(text)
+            val json = JSONObject(trimmed)
             val remoteCode = if (json.has("versionCode") && !json.isNull("versionCode")) {
                 json.optInt("versionCode", -1).takeIf { it > 0 }
             } else {
@@ -79,6 +84,11 @@ object AppUpdateChecker {
                 forceUpdate = json.optBoolean("forceUpdate", false),
                 currentVersionCode = currentVersionCode,
                 apkSha256 = json.nonBlankString("apkSha256"),
+                notBeforeMs = if (json.has("notBefore") && !json.isNull("notBefore")) {
+                    SyncStateChecker.parseNotBeforeMillis(json.opt("notBefore"))
+                } else {
+                    null
+                },
             )
         } catch (e: Exception) {
             Log.w(TAG, "could not parse /api/app-update response", e)
