@@ -173,5 +173,40 @@
     "width": 941,
     "height": 1672,
     "bg": true
+  },
+  {
+    "id": "winter-clocktower",
+    "title": "Winter Clocktower",
+    "width": 887,
+    "height": 1774,
+    "bg": true
+  },
+  {
+    "id": "winter-couple",
+    "title": "Winter Couple",
+    "width": 887,
+    "height": 1774,
+    "bg": true
+  },
+  {
+    "id": "winter-santa",
+    "title": "Winter Santa",
+    "width": 887,
+    "height": 1774,
+    "bg": true
+  },
+  {
+    "id": "winter-skyline",
+    "title": "Winter Skyline",
+    "width": 887,
+    "height": 1774,
+    "bg": true
+  },
+  {
+    "id": "winter-window",
+    "title": "Winter Window",
+    "width": 887,
+    "height": 1774,
+    "bg": true
   }
 ]

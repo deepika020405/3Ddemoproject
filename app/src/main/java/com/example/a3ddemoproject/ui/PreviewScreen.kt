@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -35,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.a3ddemoproject.community.Reaction
+import com.example.a3ddemoproject.ui.theme.AuraCyan
 import com.example.a3ddemoproject.ui.theme.OnScrim
 import com.example.a3ddemoproject.wallpaper.DepthPreviewView
 import com.example.a3ddemoproject.wallpaper.WallpaperConfig
@@ -55,6 +60,9 @@ fun PreviewScreen(
     onApply: (WallpaperConfig) -> Unit,
     onSaveTuning: (WallpaperConfig) -> Unit,
     onReset: () -> Unit,
+    reaction: Reaction,
+    likeCount: Long,
+    onToggleReaction: (Reaction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Saved as JSON so in-progress tuning survives rotation. Reuses the same round-trip
@@ -112,14 +120,57 @@ fun PreviewScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         } else {
-            Button(
-                onClick = { onApply(config) },
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(text = if (isLive) "Re-apply wallpaper" else "Set as wallpaper")
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                    contentColor = OnScrim,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val liked = reaction == Reaction.LIKE
+                        val disliked = reaction == Reaction.DISLIKE
+                        TextButton(
+                            onClick = { onToggleReaction(Reaction.LIKE) },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (liked) AuraCyan else OnScrim,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = if (liked) ThumbUpFilledIcon else ThumbUpOutlineIcon,
+                                contentDescription = "Like wallpaper",
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(text = likeCount.toString())
+                        }
+                        TextButton(
+                            onClick = { onToggleReaction(Reaction.DISLIKE) },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (disliked) MaterialTheme.colorScheme.error else OnScrim,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = if (disliked) ThumbDownFilledIcon else ThumbDownOutlineIcon,
+                                contentDescription = "Dislike wallpaper",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                Button(onClick = { onApply(config) }) {
+                    Text(text = if (isLive) "Re-apply wallpaper" else "Set as wallpaper")
+                }
             }
         }
     }
@@ -303,6 +354,24 @@ private fun TuningPanel(
             }
             TunedSlider("petals", config.petals, 0f, 1f) {
                 onConfigChange(config.copy(petals = it))
+            }
+            TunedSlider("snow", config.snow, 0f, 1f) {
+                onConfigChange(config.copy(snow = it))
+            }
+            TunedSlider("snowFront", config.snowFront, 0f, 1f) {
+                onConfigChange(config.copy(snowFront = it))
+            }
+            TunedSlider("frost", config.frost, 0f, 1f) {
+                onConfigChange(config.copy(frost = it))
+            }
+            TunedSlider("fireworks", config.fireworks, 0f, 1f) {
+                onConfigChange(config.copy(fireworks = it))
+            }
+            TunedSlider("midnight", config.midnight, 0f, 1f) {
+                onConfigChange(config.copy(midnight = it))
+            }
+            TunedSlider("clock", config.clock, 0f, 1f) {
+                onConfigChange(config.copy(clock = it))
             }
 
             if (config.hasAnimatedEffect) {

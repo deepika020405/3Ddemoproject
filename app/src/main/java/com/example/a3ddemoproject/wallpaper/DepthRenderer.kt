@@ -34,6 +34,13 @@ class DepthRenderer(context: Context) {
     /** Optional background layer (`bg.webp`) painted behind near objects' edges. */
     private var bgTexture = 0
     private var hasBg = false
+
+    /** Wiped frost mask (`uWipe`), 64 x 128 GL_LUMINANCE, row 0 = bottom of the image. */
+    private var wipeTexture = 0
+    private val wipeBuffer: ByteBuffer = ByteBuffer
+        .allocateDirect(TouchEffects.WIPE_W * TouchEffects.WIPE_H)
+        .order(ByteOrder.nativeOrder())
+
     private var supportsMipmaps = false
 
     private var loadedPackId: String? = null
@@ -49,6 +56,12 @@ class DepthRenderer(context: Context) {
 
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+
+    val imageAspect: Float
+        get() = if (imageHeight > 0) imageWidth.toFloat() / imageHeight.toFloat() else 9f / 16f
+
+    val surfaceAspect: Float
+        get() = if (surfaceHeight > 0) surfaceWidth.toFloat() / surfaceHeight.toFloat() else 9f / 16f
 
     /** Aspect fix so the image covers the screen without stretching. */
     private var coverX = 1f
@@ -98,6 +111,16 @@ class DepthRenderer(context: Context) {
     private var uWind = -1
     private var uWindArea = -1
     private var uPetals = -1
+    private var uSnow = -1
+    private var uSnowFront = -1
+    private var uFrost = -1
+    private var uFrostArea = -1
+    private var uWipe = -1
+    private var uFireworks = -1
+    private var uBursts = -1
+    private var uClock = -1
+    private var uClockArea = -1
+    private var uClockHands = -1
     private var uStress = -1
 
     private val quad: FloatBuffer = ByteBuffer
@@ -169,6 +192,18 @@ class DepthRenderer(context: Context) {
         uWind = GLES20.glGetUniformLocation(program, "uWind")
         uWindArea = GLES20.glGetUniformLocation(program, "uWindArea")
         uPetals = GLES20.glGetUniformLocation(program, "uPetals")
+        uSnow = GLES20.glGetUniformLocation(program, "uSnow")
+        uSnowFront = GLES20.glGetUniformLocation(program, "uSnowFront")
+        uFrost = GLES20.glGetUniformLocation(program, "uFrost")
+        uFrostArea = GLES20.glGetUniformLocation(program, "uFrostArea")
+        uWipe = GLES20.glGetUniformLocation(program, "uWipe")
+        uFireworks = GLES20.glGetUniformLocation(program, "uFireworks")
+        uBursts = GLES20.glGetUniformLocation(program, "uBursts").let { loc ->
+            if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uBursts[0]")
+        }
+        uClock = GLES20.glGetUniformLocation(program, "uClock")
+        uClockArea = GLES20.glGetUniformLocation(program, "uClockArea")
+        uClockHands = GLES20.glGetUniformLocation(program, "uClockHands")
         uStress = GLES20.glGetUniformLocation(program, "uStress")
 
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
@@ -183,6 +218,7 @@ class DepthRenderer(context: Context) {
         blurTexture = 0
         bgTexture = 0
         hasBg = false
+        wipeTexture = createWipeTexture()
     }
 
     /**
@@ -289,6 +325,28 @@ class DepthRenderer(context: Context) {
         }
     }
 
+    /** Uploads the 64 x 128 frost wipe mask (`uWipe`). Call on the GL thread. */
+    fun uploadWipe(bytes: ByteArray) {
+        if (wipeTexture == 0 || bytes.size != TouchEffects.WIPE_W * TouchEffects.WIPE_H) return
+        wipeBuffer.clear()
+        wipeBuffer.put(bytes)
+        wipeBuffer.position(0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, wipeTexture)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexSubImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            0,
+            0,
+            TouchEffects.WIPE_W,
+            TouchEffects.WIPE_H,
+            GLES20.GL_LUMINANCE,
+            GLES20.GL_UNSIGNED_BYTE,
+            wipeBuffer,
+        )
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+    }
+
     /**
      * @param unlock the unlock-zoom factor (>= 1) from [WallpaperConfig.unlockZoomFactor].
      *   The shader applies it, so it must not be folded into `config.zoom`.
@@ -299,6 +357,9 @@ class DepthRenderer(context: Context) {
         offsetY: Float,
         unlock: Float,
         timeSec: Float,
+        fireworksStrength: Float = config.fireworks,
+        bursts: FloatArray = EMPTY_BURSTS,
+        clockHands: FloatArray = EMPTY_CLOCK_HANDS,
     ) {
         if (!isReady) {
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -327,11 +388,17 @@ class DepthRenderer(context: Context) {
         GLES20.glUniform1i(uBg, 3)
         GLES20.glUniform1f(uHasBg, if (activeBg) 1f else 0f)
 
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, wipeTexture)
+        GLES20.glUniform1i(uWipe, 4)
+
         val subject = config.subjectUniform
         val spinArea = config.spinArea.toSpinUvArray()
         val fallArea = config.fallArea.toUvArray()
         val glassArea = config.glassArea.toUvArray()
         val windArea = config.windArea.toUvArray()
+        val frostArea = config.frostArea.toUvArray()
+        val clockArea = config.clockArea.toSpinUvArray()
         GLES20.glUniform2f(uOffset, offsetX, offsetY)
         GLES20.glUniform1f(uMovement, config.movement)
         GLES20.glUniform1f(uFocusDepth, config.focusDepth)
@@ -370,6 +437,17 @@ class DepthRenderer(context: Context) {
         GLES20.glUniform1f(uWind, config.wind)
         GLES20.glUniform4f(uWindArea, windArea[0], windArea[1], windArea[2], windArea[3])
         GLES20.glUniform1f(uPetals, config.petals)
+        GLES20.glUniform1f(uSnow, config.snow)
+        GLES20.glUniform1f(uSnowFront, config.snowFront)
+        GLES20.glUniform1f(uFrost, config.frost)
+        GLES20.glUniform4f(uFrostArea, frostArea[0], frostArea[1], frostArea[2], frostArea[3])
+        GLES20.glUniform1f(uFireworks, fireworksStrength)
+        if (uBursts >= 0) {
+            GLES20.glUniform4fv(uBursts, TouchEffects.MAX_BURSTS, bursts, 0)
+        }
+        GLES20.glUniform1f(uClock, config.clock)
+        GLES20.glUniform4f(uClockArea, clockArea[0], clockArea[1], clockArea[2], clockArea[3])
+        GLES20.glUniform3f(uClockHands, clockHands[0], clockHands[1], clockHands[2])
         // Preview-only debug view in the web app; always off here (ANDROID_HANDOFF.md section 4).
         GLES20.glUniform1f(uStress, 0f)
 
@@ -384,14 +462,45 @@ class DepthRenderer(context: Context) {
         deleteTexture(depthTexture)
         deleteTexture(blurTexture)
         deleteTexture(bgTexture)
+        deleteTexture(wipeTexture)
         if (program != 0) GLES20.glDeleteProgram(program)
         imageTexture = 0
         depthTexture = 0
         blurTexture = 0
         bgTexture = 0
+        wipeTexture = 0
         hasBg = false
         program = 0
         loadedPackId = null
+    }
+
+    private fun createWipeTexture(): Int {
+        val handle = IntArray(1)
+        GLES20.glGenTextures(1, handle, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, handle[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        wipeBuffer.clear()
+        for (i in 0 until TouchEffects.WIPE_W * TouchEffects.WIPE_H) {
+            wipeBuffer.put(0)
+        }
+        wipeBuffer.position(0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            GLES20.GL_LUMINANCE,
+            TouchEffects.WIPE_W,
+            TouchEffects.WIPE_H,
+            0,
+            GLES20.GL_LUMINANCE,
+            GLES20.GL_UNSIGNED_BYTE,
+            wipeBuffer,
+        )
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+        return handle[0]
     }
 
     private fun deleteTexture(handle: Int) {
@@ -525,6 +634,9 @@ class DepthRenderer(context: Context) {
 
         /** `uBlur` is halved down to at most this width (CLAUDE.md section 4). */
         const val BLUR_MAX_WIDTH = 32
+
+        val EMPTY_BURSTS = FloatArray(TouchEffects.MAX_BURSTS * 4)
+        val EMPTY_CLOCK_HANDS = FloatArray(3)
 
         /** Full-screen quad as a triangle strip. */
         val QUAD = floatArrayOf(

@@ -1,6 +1,9 @@
 package com.example.a3ddemoproject.wallpaper
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -9,11 +12,15 @@ import android.hardware.SensorManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.Log
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import com.example.a3ddemoproject.auth.AuthResult
 import com.example.a3ddemoproject.auth.AuthStore
 import com.example.a3ddemoproject.auth.SupabaseAuthClient
+import java.util.Calendar
+import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,10 +72,34 @@ class DepthWallpaperService : WallpaperService() {
 
         /** Rotation of the surface being drawn, for mapping sensor axes to screen axes. */
         private var surfaceRotation = Surface.ROTATION_0
+        private var surfaceWidth = 0
+        private var surfaceHeight = 0
 
         /** When the wallpaper last became visible, for the unlock zoom. */
         private var visibleSinceMs = 0L
         private var glFailed = false
+
+        private val touchEffects = TouchEffects()
+        private val touchQueue = TouchInputQueue()
+        private val burstsBuffer = FloatArray(TouchEffects.MAX_BURSTS * 4)
+        private val clockHandsBuffer = FloatArray(3)
+        private var activePointerId = MotionEvent.INVALID_POINTER_ID
+
+        @Volatile
+        private var localTimeZone: TimeZone = TimeZone.getDefault()
+        private var timeZoneReceiverRegistered = false
+
+        private val timeZoneReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val tzId = intent?.getStringExtra("time-zone")
+                localTimeZone = if (!tzId.isNullOrBlank()) {
+                    TimeZone.getTimeZone(tzId)
+                } else {
+                    TimeZone.getDefault()
+                }
+                renderThread?.requestRender()
+            }
+        }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
@@ -76,8 +107,16 @@ class DepthWallpaperService : WallpaperService() {
             authStore = AuthStore(this@DepthWallpaperService)
             loadSelection()
             store.registerListener(this)
-            setTouchEventsEnabled(false)
+            setTouchEventsEnabled(config.hasInteractiveTouch)
             verifyActiveAuthorization(forceCheck = true)
+
+            ContextCompat.registerReceiver(
+                this@DepthWallpaperService,
+                timeZoneReceiver,
+                IntentFilter(Intent.ACTION_TIMEZONE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            timeZoneReceiverRegistered = true
 
             sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             gyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -110,6 +149,8 @@ class DepthWallpaperService : WallpaperService() {
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            surfaceWidth = width
+            surfaceHeight = height
             surfaceRotation = ScreenAxes.displayRotation(this@DepthWallpaperService)
             renderThread?.onSizeChanged(width, height)
         }
@@ -145,11 +186,63 @@ class DepthWallpaperService : WallpaperService() {
         override fun onDestroy() {
             sensorManager?.unregisterListener(this)
             if (this::store.isInitialized) store.unregisterListener(this)
+            if (timeZoneReceiverRegistered) {
+                unregisterReceiver(timeZoneReceiver)
+                timeZoneReceiverRegistered = false
+            }
             serviceScope.cancel()
             renderThread?.shutdown()
             renderThread = null
             renderer = null
             super.onDestroy()
+        }
+
+        override fun onTouchEvent(event: MotionEvent) {
+            super.onTouchEvent(event)
+            if (!config.hasInteractiveTouch && activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                return
+            }
+            val w = surfaceWidth.toFloat()
+            val h = surfaceHeight.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val nowMs = SystemClock.elapsedRealtime()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = event.getPointerId(0)
+                    val sx = (event.getX(0) / w).coerceIn(0f, 1f)
+                    val sy = (event.getY(0) / h).coerceIn(0f, 1f)
+                    touchQueue.enqueue(TouchInputQueue.Event.Down(sx, sy, nowMs))
+                    renderThread?.requestRender()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        val sx = (event.getX(idx) / w).coerceIn(0f, 1f)
+                        val sy = (event.getY(idx) / h).coerceIn(0f, 1f)
+                        touchQueue.enqueue(TouchInputQueue.Event.Move(sx, sy))
+                        renderThread?.requestRender()
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val liftedIdx = event.actionIndex
+                    if (event.getPointerId(liftedIdx) == activePointerId) {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        touchQueue.enqueue(TouchInputQueue.Event.Up(nowMs))
+                        renderThread?.requestRender()
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    touchQueue.enqueue(TouchInputQueue.Event.Up(nowMs))
+                    renderThread?.requestRender()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    touchQueue.enqueue(TouchInputQueue.Event.Cancel)
+                    renderThread?.requestRender()
+                }
+            }
         }
 
         private fun verifyActiveAuthorization(forceCheck: Boolean) {
@@ -205,6 +298,7 @@ class DepthWallpaperService : WallpaperService() {
             if (!WallpaperStore.affectsWallpaper(key)) return
             val previousPack = packId
             loadSelection()
+            setTouchEventsEnabled(config.hasInteractiveTouch)
             if (packId != previousPack) {
                 renderer?.requestPack(packId)
                 // Replay the unlock zoom so the new wallpaper eases in.
@@ -288,10 +382,42 @@ class DepthWallpaperService : WallpaperService() {
         override fun onDrawFrame(dt: Float): Boolean {
             val activeRenderer = renderer ?: return false
             val packChanged = activeRenderer.applyPendingPack()
+            if (packChanged) {
+                touchQueue.clear()
+                touchEffects.reset()
+            }
             val activeConfig = config
             val nowMs = SystemClock.elapsedRealtime()
 
             motion.update(dt, nowMs, activeConfig)
+
+            touchQueue.drainTo(
+                effects = touchEffects,
+                config = activeConfig,
+                offsetX = motion.offsetX,
+                offsetY = motion.offsetY,
+                screenAspect = activeRenderer.surfaceAspect,
+                imageAspect = activeRenderer.imageAspect,
+            )
+            if (touchEffects.update(dt, nowMs)) {
+                activeRenderer.uploadWipe(touchEffects.wipe)
+            }
+            touchEffects.copyBurstsTo(burstsBuffer)
+
+            val cal = Calendar.getInstance(localTimeZone)
+            val fireworksStrength = TouchEffects.fireworksNow(activeConfig, cal)
+            val clockHands = if (activeConfig.clock > 0f) {
+                val h = TouchEffects.clockHands(cal)
+                clockHandsBuffer[0] = h[0]
+                clockHandsBuffer[1] = h[1]
+                clockHandsBuffer[2] = h[2]
+                clockHandsBuffer
+            } else {
+                clockHandsBuffer[0] = 0f
+                clockHandsBuffer[1] = 0f
+                clockHandsBuffer[2] = 0f
+                clockHandsBuffer
+            }
 
             val visibleForMs = (nowMs - visibleSinceMs).toFloat()
             val unlock = WallpaperConfig.unlockZoomFactor(activeConfig.unlockZoom, visibleForMs)
@@ -299,13 +425,25 @@ class DepthWallpaperService : WallpaperService() {
             // Wrapped so the float stays precise enough for the effects' phases.
             val timeSec = ((nowMs / 1000.0) % 1000.0).toFloat()
 
-            activeRenderer.draw(activeConfig, motion.offsetX, motion.offsetY, unlock, timeSec)
+            activeRenderer.draw(
+                config = activeConfig,
+                offsetX = motion.offsetX,
+                offsetY = motion.offsetY,
+                unlock = unlock,
+                timeSec = timeSec,
+                fireworksStrength = fireworksStrength,
+                bursts = burstsBuffer,
+                clockHands = clockHands,
+            )
 
             val unlockRunning = visibleForMs < WallpaperConfig.UNLOCK_ZOOM_MS
             return packChanged ||
                 activeConfig.hasAnimatedEffect ||
+                fireworksStrength > 0f ||
+                activeConfig.clock > 0f ||
                 activeConfig.autoSway ||
                 motion.isMoving ||
+                touchEffects.isAnimating ||
                 unlockRunning
         }
 

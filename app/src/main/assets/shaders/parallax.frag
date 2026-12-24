@@ -66,6 +66,18 @@
 //   uWind       config.json "wind":      hair, cloth, grass and leaves inside uWindArea sway in the wind
 //   uWindArea   config.json "windArea" [x0, y0, x1, y1] in texture UV: vec4(x0, 1.0 - y1, x1, 1.0 - y0)
 //   uPetals     config.json "petals":    cherry blossom petals drift down at three depths, hidden behind near objects
+//   uSnow       config.json "snow":      snow at five depths, hidden behind near objects, 0 = off
+//   uSnowFront  config.json "snowFront": depth of the nearest flakes (1 = in front of everything)
+//   uFrost      config.json "frost":     frost on the glass over uFrostArea, wiped off by uWipe
+//   uFrostArea  config.json "frostArea" [x0, y0, x1, y1] in texture UV: vec4(x0, 1.0 - y1, x1, 1.0 - y0)
+//   uWipe       the wiped part of the frost: 64 x 128, one channel (red; GL_LUMINANCE is fine), 1 = clear,
+//               first row = bottom of the image. GL_LINEAR + GL_CLAMP_TO_EDGE. From lib/interact.ts.
+//   uFireworks  config.json "fireworks", or "midnight" just after midnight (fireworksNow in lib/interact.ts)
+//   uBursts     fireworks set off by touches (lib/interact.ts): vec4(x, y in texture UV, age, size).
+//               size 0 = unused. age < 0 = still held, -age = how charged. Drawn even at uFireworks 0.
+//   uClock      config.json "clock":     clock hands on the face in uClockArea, 0 = off
+//   uClockArea  config.json "clockArea" [x0, y0, x1, y1], as centre and radii like uSpinArea
+//   uClockHands hour, minute and second hand in turns, clockwise from 12 (clockHands in lib/interact.ts)
 //   uStress    preview only, 0.0 on Android: 1.0 tints stretched pixels red (see stretchMask in lib/stretch.ts)
 //
 // uCover, computed on the CPU once per resize:
@@ -133,6 +145,16 @@ uniform vec4 uGlassArea;
 uniform float uWind;
 uniform vec4 uWindArea;
 uniform float uPetals;
+uniform float uSnow;
+uniform float uSnowFront;
+uniform float uFrost;
+uniform vec4 uFrostArea;
+uniform sampler2D uWipe;
+uniform float uFireworks;
+uniform vec4 uBursts[4];
+uniform float uClock;
+uniform vec4 uClockArea;
+uniform vec3 uClockHands;
 uniform float uStress;
 
 varying vec2 vUv; // 0..1 across the screen, (0,0) = bottom-left
@@ -687,6 +709,176 @@ vec3 lensFlare(vec2 base, vec2 k, vec2 center) {
   return c;
 }
 
+// ---- Snow (uSnow) ----
+// One layer of snowflakes: soft round dots swaying as they fall. `soft` = how blurred (0..1),
+// `radius` in cells. A flake never reaches past its cell. Returns coverage.
+float snowLayer(vec2 p, float cells, float speed, float density, float radius, float soft, float seed) {
+  vec2 q = vec2(p.x, p.y * TALL) * cells;
+  q += vec2(0.18 * speed, speed) * uTime; // v runs bottom-up: falls, and drifts left
+  q.y += hash(vec2(floor(q.x), seed)) * 7.0; // each column its own rows, so no lines show
+  vec2 cell = floor(q);
+  float r = hash(cell + seed);
+  if (r > density) return 0.0;
+  float r2 = hash(cell + seed + 17.0);
+  float size = radius * (0.55 + 0.45 * r2);
+  vec2 f = fract(q) - 0.5;
+  f.x -= (0.42 - radius) * sin(uTime * (0.5 + 0.7 * r2) + r * 50.0);
+  f.y -= (0.42 - radius) * (r2 * 2.0 - 1.0);
+  return (1.0 - smoothstep(size * (1.0 - soft), size, length(f))) * (0.65 + 0.35 * r / density);
+}
+
+// ---- Frost (uFrost) ----
+// Ice on the inside of a window: the view behind goes blurry and pale, thicker towards the edges
+// of the pane, with needles of ice. The pane sits at FROST_DEPTH (lib/interact.ts has it too);
+// what's nearer than FROST_BEHIND (the frame, things on the sill) stays in front of it.
+const float FROST_DEPTH = 0.65;
+const float FROST_BEHIND = 0.45;
+// Ridged noise: thin bright lines where the noise crosses its middle.
+float ridge(vec2 p) {
+  return 1.0 - abs(2.0 * noise(p) - 1.0);
+}
+vec3 frostedGlass(vec3 color, vec2 uv, vec2 g, float depth) {
+  vec2 f = (g - uFrostArea.xy) / max(uFrostArea.zw - uFrostArea.xy, 0.001);
+  float inside = step(0.0, f.x) * step(f.x, 1.0) * step(0.0, f.y) * step(f.y, 1.0);
+  float glass = inside * (1.0 - smoothstep(FROST_BEHIND, FROST_BEHIND + 0.1, depth));
+  vec2 q = vec2(g.x, g.y * TALL);
+  float warp = noise(q * 9.0);
+  // Needles of ice in two directions, broken up and bent a little, on a cloudy base. (Bent by
+  // moving the point, not turning it: a turn grows with distance and draws swirls.)
+  vec2 bent = q + 0.035 * vec2(warp, noise(q * 9.0 + 31.0));
+  float needles = pow(ridge(rotate(bent, 0.6) * vec2(75.0, 11.0)), 5.0) * smoothstep(0.3, 0.7, noise(q * 14.0 + 7.0))
+                + pow(ridge(rotate(bent, -0.75) * vec2(75.0, 11.0) + 50.0), 5.0) * smoothstep(0.3, 0.7, noise(q * 14.0 + 77.0));
+  float grain = noise(q * 160.0);
+  float ice = 0.45 * noise(q * 22.0) + 0.35 * needles + 0.2 * grain;
+  vec2 e = min(f, 1.0 - f);
+  float edge = 1.0 - smoothstep(0.0, 0.42, min(e.x, e.y * 1.6) + 0.16 * (warp - 0.5));
+  float wiped = texture2D(uWipe, g).r;
+  // The ice breaks the wiped edge up a little (never where nothing was wiped).
+  float clear = smoothstep(0.2, 0.6, wiped + (0.6 * noise(q * 22.0) + 0.4 * noise(q * 55.0) - 0.5) * 0.45 * smoothstep(0.0, 0.2, wiped));
+  float cover = clamp((0.62 + 0.38 * edge) * uFrost, 0.0, 1.0) * glass * (1.0 - clear);
+  vec3 blurred = texture2D(uBlur, clamp(uv + (vec2(warp, grain) - 0.5) * 0.03, 0.0, 1.0)).rgb;
+  vec3 frosted = blurred * 0.85 + vec3(0.5, 0.64, 0.85) * (0.1 + 0.5 * ice * (0.35 + 0.65 * edge));
+  color = mix(color, frosted, cover);
+  // Water pushed to the rim of the wiped patch catches the light.
+  float rim = clear * (1.0 - clear) * 4.0;
+  return color + vec3(0.5, 0.62, 0.8) * rim * glass * uFrost * 0.22;
+}
+
+// ---- Fireworks (uFireworks, uBursts) ----
+// A shell rises for FW_RISE seconds, bursts, and its sparks fly out, slow down, fall and fade
+// over FW_LIFE. Each of the three shells of sparks is split into sectors with one spark in each,
+// so a burst costs three sparks per pixel however many it has. They're in the far sky
+// (FIREWORK_DEPTH in lib/interact.ts): everything else hides them.
+const float FW_RISE = 0.7;
+const float FW_LIFE = 2.4;
+const float FW_DEPTH = 0.02;
+const float FW_RADIUS = 0.2; // of a burst of size 1, in UV across the image
+
+vec3 fireworkTint(float h) {
+  if (h < 0.3) return vec3(1.0, 0.72, 0.28);  // gold
+  if (h < 0.5) return vec3(1.0, 0.28, 0.25);  // red
+  if (h < 0.68) return vec3(0.35, 1.0, 0.5);  // green
+  if (h < 0.86) return vec3(0.4, 0.6, 1.0);   // blue
+  return vec3(1.0, 0.45, 0.9);                // pink
+}
+
+// One firework seen from `p` (from its centre, in UV across the image). Returns its light, and in
+// a how much it lights up the scene.
+vec4 firework(vec2 p, float age, float size, float seed) {
+  float d2 = dot(p, p);
+  vec3 tint = fireworkTint(hash(vec2(seed, 2.7)));
+  if (age < 0.0) {
+    // Held: a crackling spark that grows.
+    float g = -age;
+    float crackle = 0.75 + 0.25 * sin(uTime * 47.0) * sin(uTime * 31.0);
+    return vec4(vec3(1.0, 0.85, 0.55) * (exp(-d2 * 12000.0 / (0.3 + g)) * 1.6 + exp(-d2 * 1100.0 / (0.2 + g)) * 0.6) * crackle, 0.1 * g);
+  }
+  if (age < FW_RISE) {
+    float left = 1.0 - age / FW_RISE;
+    vec2 d = p - vec2(0.004 * sin(age * 40.0), -0.4 * left * left);
+    float tail = step(d.y, 0.0) * exp(d.y * 28.0) * exp(-d.x * d.x * 160000.0);
+    return vec4(vec3(1.0, 0.8, 0.5) * (exp(-dot(d, d) * 90000.0) + tail * 0.6), 0.0);
+  }
+  float t = (age - FW_RISE) / FW_LIFE;
+  if (t >= 1.0) return vec4(0.0);
+  float radius = FW_RADIUS * size;
+  float flash = exp(-t * 14.0);
+  float fade = pow(1.0 - t, 1.4);
+  vec3 sum = tint * exp(-d2 / (radius * radius * 0.5)) * (0.45 * flash + 0.07 * fade);
+  sum += vec3(1.0, 0.95, 0.85) * exp(-d2 / (radius * radius * 0.012)) * flash * 1.5;
+  if (d2 < radius * radius * 1.7) {
+    p.y += 0.22 * radius * t * t; // the sparks fall
+    float r = length(p);
+    float turn = atan(p.y, p.x) / 6.28318;
+    float spread = radius * (1.0 - exp(-5.0 * t));
+    for (int i = 0; i < 3; i++) {
+      float fi = float(i);
+      float n = 16.0 + 7.0 * fi;
+      float s = fract(turn + hash(vec2(seed, fi + 5.0))) * n;
+      float id = floor(s);
+      float h = hash(vec2(id, seed + fi * 3.1));
+      float across = (fract(s) - 0.5 - (h - 0.5) * 0.4) / n * 6.28318 * r;
+      float at = spread * (0.5 + 0.2 * fi + 0.12 * hash(vec2(id + 40.0, seed + fi)));
+      float along = r - at; // + = outside the spark
+      float w = 0.0042 * (0.6 + 0.4 * size) * (1.0 - 0.4 * t);
+      float spark = exp(-(across * across + along * along) / (w * w)) * 1.6;
+      float tail = step(along, 0.0) * exp(along / (0.03 + 0.3 * at * (1.0 - t))) * exp(-across * across / (w * w * 0.3)) * 0.65;
+      // Towards the end the sparks crackle.
+      float crackle = mix(1.0, step(0.45, hash(vec2(id + fi * 50.0, floor(age * 15.0)))) * 1.5, smoothstep(0.45, 0.75, t));
+      vec3 c = mix(tint, fireworkTint(hash(vec2(seed, 8.1))), step(1.5, fi)); // the outer shell in a second colour
+      sum += (mix(c, vec3(1.0), 0.35 * spark) * spark + c * tail) * fade * crackle;
+    }
+  }
+  return vec4(sum, (0.5 * flash + 0.12 * fade) * min(size, 1.5));
+}
+
+// All of them: three launch spots taking turns by themselves (at uFireworks), and the touches'.
+vec4 allFireworks(vec2 p) {
+  vec4 sum = vec4(0.0);
+  if (uFireworks > 0.0) {
+    for (int i = 0; i < 3; i++) {
+      float fi = float(i);
+      float cycle = uTime / 4.3 + fi * 0.37;
+      float shot = floor(cycle);
+      float h = hash(vec2(shot, fi + 0.7));
+      vec2 at = vec2(0.25 + 0.5 * h, 0.7 + 0.2 * hash(vec2(shot, fi + 3.9)));
+      float age = fract(cycle) * 4.3 - 0.6 * hash(vec2(shot, fi + 6.1));
+      if (age > 0.0) sum += firework((p - at) * vec2(1.0, TALL), age, 0.65 + 0.6 * hash(vec2(shot, fi + 9.2)), h * 10.0 + fi) * uFireworks;
+    }
+  }
+  for (int i = 0; i < 4; i++) {
+    vec4 b = uBursts[i];
+    if (b.w > 0.0) sum += firework((p - b.xy) * vec2(1.0, TALL), b.z, b.w, fract(b.x * 7.3 + b.y * 3.7) * 10.0);
+  }
+  return sum;
+}
+
+// ---- Clock (uClock) ----
+// Hour marks and hands on the blank face in uClockArea, painted on the surface itself (they move
+// with it). `d` = the point on the face, its rim at length 1.
+float clockHand(vec2 d, float turns, float len, float width) {
+  vec2 q = rotate(d, turns * 6.28318); // the hand points up
+  float w = width * (1.0 - 0.55 * clamp(q.y / len, 0.0, 1.0)); // tapers
+  return (1.0 - smoothstep(w - 0.012, w + 0.012, abs(q.x))) * smoothstep(-0.17, -0.15, q.y) * (1.0 - smoothstep(len - 0.02, len, q.y));
+}
+vec3 clockFace(vec3 color, vec2 uv) {
+  vec2 d = (uv - uClockArea.xy) / max(uClockArea.zw, 0.001);
+  float r = length(d);
+  if (r > 1.0) return color;
+  // Marks: 12, longer and wider at 12, 3, 6 and 9.
+  float s = fract(atan(d.x, d.y) / 6.28318 + 1.0) * 12.0;
+  float hour = mod(floor(s + 0.5), 12.0);
+  float main3 = 1.0 - step(0.5, mod(hour, 3.0));
+  float side = abs(s - floor(s + 0.5)) / 12.0 * 6.28318 * r;
+  float mark = (1.0 - smoothstep(0.0, 0.012, side - mix(0.014, 0.028, main3)))
+             * smoothstep(0.0, 0.02, r - mix(0.78, 0.7, main3)) * (1.0 - smoothstep(0.88, 0.9, r));
+  float ring = smoothstep(0.93, 0.945, r) * (1.0 - smoothstep(0.96, 0.975, r));
+  float ink = max(max(mark, ring), max(clockHand(d, uClockHands.x, 0.5, 0.05), clockHand(d, uClockHands.y, 0.76, 0.036)));
+  ink = max(ink, 1.0 - smoothstep(0.06, 0.075, r));
+  color = mix(color, vec3(0.13, 0.08, 0.05), ink * uClock * 0.92);
+  return mix(color, vec3(0.62, 0.12, 0.08), clockHand(d, uClockHands.z, 0.8, 0.014) * uClock);
+}
+
 void main() {
   // ---- Framing ----
   // Size of the screen in image UV: cover the screen, zoomed in by uZoom.
@@ -805,6 +997,18 @@ void main() {
   }
   float luma = dot(color, vec3(0.299, 0.587, 0.114));
 
+  // ---- Clock: painted on the face, before anything that falls in front of it ----
+  if (uClock > 0.0) {
+    color = clockFace(color, uv);
+  }
+
+  // ---- Fireworks: in the sky behind everything, lighting the scene in front as they burst ----
+  if (uFireworks + uBursts[0].w + uBursts[1].w + uBursts[2].w + uBursts[3].w > 0.0) {
+    vec4 fw = allFireworks(base + k * (FW_DEPTH - uFocusDepth));
+    float sky = 1.0 - smoothstep(FW_DEPTH, FW_DEPTH + 0.03, depth);
+    color = color * (1.0 + 0.7 * fw.a * (1.0 - sky)) + fw.rgb * sky;
+  }
+
   // ---- Glowing water: blue/cyan pixels that aren't sky (sky has depth ~0) ----
   float water = waterMask(color, depth);
 
@@ -916,6 +1120,20 @@ void main() {
     color = mix(color, petal.rgb * light, petal.a * uPetals);
   }
 
+  // ---- Snow: five depths up to uSnowFront, small and quick to blur far away, big and soft near ----
+  if (uSnow > 0.0) {
+    vec3 around = texture2D(uBlur, clamp(uv, 0.0, 1.0)).rgb;
+    vec3 snow = vec3(0.72, 0.8, 0.95) + around * 0.5; // lit by the lights around it
+    float d1 = 0.12 * uSnowFront, d2 = 0.3 * uSnowFront, d3 = 0.55 * uSnowFront, d4 = 0.8 * uSnowFront;
+    float a = snowLayer(base + k * (d1 - uFocusDepth), 34.0, 1.5, 0.5, 0.13, 0.7, 3.0) * 0.5 * (1.0 - smoothstep(d1, d1 + 0.05, depth));
+    a = max(a, snowLayer(base + k * (d2 - uFocusDepth), 21.0, 1.4, 0.45, 0.13, 0.6, 5.0) * 0.65 * (1.0 - smoothstep(d2, d2 + 0.05, depth)));
+    a = max(a, snowLayer(base + k * (d3 - uFocusDepth), 13.0, 1.2, 0.4, 0.13, 0.55, 7.0) * 0.8 * (1.0 - smoothstep(d3, d3 + 0.05, depth)));
+    a = max(a, snowLayer(base + k * (d4 - uFocusDepth), 7.5, 0.95, 0.3, 0.13, 0.7, 9.0) * 0.8 * (1.0 - smoothstep(d4, d4 + 0.05, depth)));
+    // The nearest flakes are out of focus, so big, faint and few.
+    a = max(a, snowLayer(base + k * (uSnowFront - uFocusDepth), 4.0, 0.75, 0.2, 0.17, 0.9, 11.0) * 0.5 * (1.0 - smoothstep(uSnowFront, uSnowFront + 0.05, depth)));
+    color = mix(color, snow, a * uSnow);
+  }
+
   // ---- Fireflies: two layers, hidden behind nearer objects and kept off the open sky
   // (they'd look like stars there), brighter where the scene is dark ----
   if (uFireflies > 0.0) {
@@ -939,6 +1157,7 @@ void main() {
     float side = max(max(dot(texture2D(uImage, uv + vec2(px.x, 0.0)).rgb, LUMA), dot(texture2D(uImage, uv - vec2(px.x, 0.0)).rgb, LUMA)),
                      max(dot(texture2D(uImage, uv + vec2(0.0, px.y)).rgb, LUMA), dot(texture2D(uImage, uv - vec2(0.0, px.y)).rgb, LUMA)));
     star *= smoothstep(0.05, 0.15, luma - side);
+    star *= 1.0 - gap * uHasBg; // a gap shows bg.webp, not the pixels measured here
     float starSeed = hash(floor(uv * 150.0));
     color *= 1.0 + star * sin(uTime * (1.5 + 3.0 * starSeed) + starSeed * 50.0) * 0.6 * uStars;
 
@@ -967,6 +1186,11 @@ void main() {
   // ---- Sky traffic: flying cars behind the buildings ----
   if (uTraffic > 0.0) {
     color += skyTraffic(base, k, depth) * uTraffic;
+  }
+
+  // ---- Frost: on the glass, over everything outside the window ----
+  if (uFrost > 0.0) {
+    color = frostedGlass(color, uv, base + k * (FROST_DEPTH - uFocusDepth), depth);
   }
 
   // ---- Dust: two layers of out-of-focus specks just in front of everything, lit by the scene

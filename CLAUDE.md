@@ -1,12 +1,22 @@
 # Android handoff package
 
 > **Read this first.** This file comes from the web repo as part of a zip package
-> (commit `02c7784`, 2026-12-22). The web repo is the source of truth; you don't have it, so in this package:
+> (commit `9a9e8e1` plus uncommitted changes, 2026-12-24). The web repo is the source of truth; you don't have it, so in this package:
 >
 > - Paths below are web repo paths. Here: `public/shaders/parallax.frag` → `assets/shaders/parallax.frag`,
 >   `public/packs/…` → `assets/packs/…`, `lib/…` and `components/…` → `reference/lib/…`, `reference/components/…`.
-> - Reference frames weren't included in this export: ask for a package with frames
->   (`npm run android:export` in the web repo).
+> - **Compare with `reference/frames/<id>/`**, not the `/preview` links below (the web preview
+>   isn't part of this package). They are the web preview's own renders of each pack with its
+>   `config.json`, at **1080 × 2400** (a 20:9 phone), unlock zoom finished:
+>   - `rest.webp`: no tilt, `uOffset = (0, 0)`.
+>   - `left.webp` / `right.webp`: full tilt, `uOffset = (-1, vertical)` / `(1, vertical)`
+>     (`vertical` from the pack's config.json).
+>   - These three have the animated effects off (every effect the handoff marks as animating
+>     all the time is 0; `uSheen`, `uLight`, `uFlare` and `uDof` stay on), so they don't depend on time. Render the same on Android and they should
+>     match closely: same crop, orientation, colours, and the same near/far shift at the edges.
+>     Frost stays on (nothing wiped), and the clock shows 10:10:00: set the same time to compare.
+>   - `effects.webp`: no tilt, effects on, to show the intended look. These animate, so compare
+>     the look, not the pixels.
 > - Section 2's sync options (submodule, download) don't apply: a newer zip replaces this
 >   package's files as a whole. Report mismatches to the web side instead of changing the shader.
 
@@ -23,12 +33,38 @@ same pack, `config.json` and screen shape.
 
 ---
 
+## Start here (24 December 2026): winter pack, touch, clock
+
+**Needs a new APK, wanted before 31 December.** Five new wallpapers (`winter-*`) use effects that aren't in
+the released app. Work in this order; each step can ship on its own.
+
+1. **Shader, packs and uniforms (do this first).** Replace `parallax.frag` and the packs, then set the new
+   uniforms (section 4, "Winter uniforms"). This alone brings the snow, the frost and the fireworks that go off by
+   themselves. Two easy mistakes: `uSnowFront` must be **1.0** when the key is missing (0 puts all the snow behind everything), and
+   `uWipe` must be bound to an all-zero texture (a wrong one can hide the frost).
+2. **Clock:** `uClockArea` and `uClockHands` for `winter-clocktower`, and the midnight show.
+3. **Touch:** a finger wipes the frost off, a tap sets off a firework, holding makes it bigger.
+
+Steps 2 and 3: "Touch, clock and snow" in section 7. The checks are in section 9, "Winter pack".
+
+| Pack | Uses | On the live website |
+|---|---|---|
+| `winter-window` | frost, snow (outside the window only), touch | yes |
+| `winter-santa` | snow. Santa hides behind the chimney and shows only at a tilt: `autoSway` is off on purpose | yes |
+| `winter-couple` | fireworks, snow, touch | yes |
+| `winter-skyline` | fireworks behind the towers, snow, touch | yes |
+| `winter-clocktower` | clock, fireworks for 5 minutes after midnight, snow | **no: waits for the APK with step 2** |
+
+Released apps ignore the new keys: they get the four live packs through the sync, without snow, frost or
+fireworks. In them `winter-clocktower` would have an empty clock face. **Tell the web side when the APK with
+step 2 is out**, so it can publish that pack.
+
 ## New (22 December 2026): content sync and app updates
 
-The website now has two public endpoints: the app can get new wallpapers without a new APK, and tell
+The website now has three public endpoints: the app can get new wallpapers without a new APK, and tell
 users when there is a new APK. What to build: **section 11**. Rendering and the shader don't change.
 
-## Latest update (18 December 2026): what to pick up
+## Update of 18 December 2026: what to pick up
 
 Take the whole update at once: make a fresh export (**Getting the files** in section 2: you can run
 it yourself with `--no-frames`) and replace the shader, the packs and this file.
@@ -91,6 +127,7 @@ The live website's database already has these configs and every `bg.webp` (uploa
 | `public/packs/<id>/loop.mp4` | Optional video loop (only where `index.json` has `"loop": true`): the same picture with things moving, played in place of the image (see **Video loop** in section 4) |
 | `public/packs/index.json` | List of packs: `id`, `title`, `width`, `height`, and `bg: true` / `loop: true` when the pack has `bg.webp` / `loop.mp4` |
 | `lib/motion.ts` | Reference for the motion port (section 5) |
+| `lib/interact.ts` | Port to Kotlin: wiping frost, tap fireworks, clock hands, the midnight show (section 7) |
 | `lib/crop.ts` | Reference for the framing maths (section 6) |
 | `components/DepthViewer.tsx` | Reference for how the web sets uniforms and textures |
 
@@ -137,6 +174,8 @@ Load from `assets/` or files, **not** `res/drawable`: drawables are rescaled for
   "flicker": 0, "traffic": 0, "flare": 0, "flareAt": [0.5, 0.2],
   "glass": 0, "glassArea": [0, 0, 1, 1],
   "wind": 0, "windArea": [0.3, 0.3, 0.7, 0.7], "petals": 0,
+  "snow": 0, "snowFront": 1, "frost": 0, "frostArea": [0, 0, 1, 1],
+  "fireworks": 0, "midnight": 0, "clock": 0, "clockArea": [0.35, 0.45, 0.65, 0.6],
   "unlockZoom": 0.1,
   "focusX": 0.5, "focusY": 0.5,
   "fit": "smart", "subject": [0, 0, 1, 1]
@@ -158,6 +197,8 @@ These are the defaults. Merge the file over them.
 | `dof` | Depth of field strength 0–1, 0 = off. Goes to `uDof` |
 | `sheen`, `glow`, `fog`, `rain`, `surf`, `sparkle`, `leaves`, `fireflies`, `stars` | Effect strengths 0–1, straight to `uSheen` … `uStars` (`leaves` → `uLeaves`, `fireflies` → `uFireflies`, `stars` → `uStars`). 0 = off. A missing key is 0 |
 | `light`, `ripple`, `dust`, `drift`, `spin`, `fall`, `flicker`, `traffic`, `flare`, `glass`, `wind`, `petals` | More effect strengths 0–1, straight to `uLight`, `uRipple`, `uDust`, `uDrift`, `uSpin`, `uFall`, `uFlicker`, `uTraffic`, `uFlare`, `uGlass`, `uWind`, `uPetals`. 0 = off. A missing key is 0. What each does: the shader header |
+| `snow`, `snowFront`, `frost`, `fireworks`, `midnight`, `clock` | See "Touch, clock and snow" in section 7. `snow` → `uSnow`, `snowFront` → `uSnowFront` (default 1), `frost` → `uFrost`, `clock` → `uClock` |
+| `frostArea`, `clockArea` | `frostArea` → `uFrostArea` like `glassArea`. `clockArea` → `uClockArea` (centre and radii) like `spinArea` |
 | `spinArea` | `[x0, y0, x1, y1]`: the disk `spin` turns, before `spinAngle`. Goes to `uSpinArea = ((x0 + x1) / 2, 1 − (y0 + y1) / 2, (x1 − x0) / 2, (y1 − y0) / 2)` (centre and radii) |
 | `spinAngle` | Degrees, −90..90, + = clockwise on screen. Goes to `uSpinAngle = −spinAngle · π / 180` |
 | `fallArea`, `glassArea`, `windArea` | `[x0, y0, x1, y1]`: where `fall` / `glass` / `wind` happen. Go to `uFallArea` / `uGlassArea` / `uWindArea = (x0, 1 − y1, x1, 1 − y0)` |
@@ -252,6 +293,19 @@ depth map, `uBlur` and `bg.webp` stay the still's: only `uImage` changes.
 | `uLight`, `uRipple`, `uDust`, `uDrift`, `uSpin`, `uFall`, `uFlicker`, `uTraffic`, `uFlare`, `uGlass`, `uWind`, `uPetals` | the config values, the same way |
 | `uSpinArea`, `uSpinAngle`, `uFallArea`, `uFlareAt`, `uGlassArea`, `uWindArea` | from `spinArea`, `spinAngle`, `fallArea`, `flareAt`, `glassArea`, `windArea` (section 3). Only read when their effect is above 0 |
 | `uStress` | always `0.0` (a preview-only debug view) |
+
+**Winter uniforms** (24 December 2026):
+
+| Uniform | Type | Value |
+|---|---|---|
+| `uSnow`, `uFrost`, `uClock` | float | `snow`, `frost`, `clock` |
+| `uSnowFront` | float | `snowFront`, default **1.0** |
+| `uFrostArea` | vec4 | `frostArea` as `(x0, 1 − y1, x1, 1 − y0)` |
+| `uWipe` | sampler2D | the wiped part of the frost, 64 × 128. All zeros until there's touch code. Give it its own texture unit |
+| `uFireworks` | float | `fireworks`; with the clock step `fireworksNow(config, localTime)`, which adds `midnight` |
+| `uBursts` | vec4[4] | touch fireworks. All zeros until there's touch code. Location: `glGetUniformLocation(program, "uBursts")` |
+| `uClockArea` | vec4 | `clockArea` as centre and radii: `((x0 + x1) / 2, 1 − (y0 + y1) / 2, (x1 − x0) / 2, (y1 − y0) / 2)` |
+| `uClockHands` | vec3 | hour, minute and second hand in turns (0–1, clockwise from 12) |
 
 ```kotlin
 val screenAspect = surfaceWidth.toFloat() / surfaceHeight
@@ -399,14 +453,33 @@ CPU if you need it (e.g. for a picker thumbnail that shows the real crop).
 - Loading a new pack: read `config.json`, merge over the defaults, upload both textures, set `shownAt = now`.
 - The system wallpaper picker's preview (`isPreview()`) should behave the same.
 
+### Touch, clock and snow
+
+Port `lib/interact.ts` (no web dependencies, tested in `tests/interact.test.ts`). Snow needs only its two uniforms.
+
+- **Touches:** call `setTouchEventsEnabled(true)` in the engine when `frost` or `fireworks` is above 0, and handle
+  `onTouchEvent` on the render thread. Many launchers keep long presses and page swipes for themselves and send
+  `ACTION_CANCEL`: call `cancel()` then. The lock screen usually sends no touches at all.
+- **Where a touch lands:** `touchToImage(x / width, y / height, depth, uOffset, …)`, with `FROST_DEPTH` for frost and
+  `FIREWORK_DEPTH` for fireworks. It needs `cropWindow` from `lib/crop.ts`.
+- **Frost:** `ACTION_DOWN` / `ACTION_MOVE` → `wipeTo`, `ACTION_UP` → `endWipe`. When `update()` returns true, upload
+  `wipe` to `uWipe`: a fifth texture, 64 × 128, `GL_LUMINANCE` / `GL_UNSIGNED_BYTE`, `GL_LINEAR`, `GL_CLAMP_TO_EDGE`,
+  row 0 = bottom of the image (don't flip it). Always bind it, all zeros at first.
+- **Fireworks:** down → `startCharge`, move → `moveCharge`, up → `releaseCharge`. Every frame set `uBursts[4]` with
+  `glUniform4fv`: `(x, y, age, size)`. `uFireworks = fireworksNow(config, localTime)`.
+- **Clock:** `uClockHands = clockHands(localTime)`, every frame. A wallpaper with only a clock can draw once a second.
+  Use the phone's local time, and read the time zone again when it changes (`ACTION_TIMEZONE_CHANGED`).
+- **Every frame**, call `update(dt, now)` once, also when nothing is touched: it freezes the frost over again and
+  ages the fireworks. When the pack changes, start with a new `TouchEffects`, so no wiped patch carries over.
+
 ## 8. Performance and battery
 
 - **Frame rate:** 30 fps is enough. Render continuously while any of `glow`, `fog`, `rain`, `surf`,
   `sparkle`, `leaves`, `fireflies`, `stars`, `ripple`, `dust`, `drift`, `spin`, `fall`, `flicker`,
-  `traffic`, `glass`, `wind` or `petals` is above 0, or while `autoSway` is on (it never stops moving). `light`, `flare`,
+  `traffic`, `glass`, `wind`, `petals`, `snow`, `fireworks` or `clock` is above 0 (or wiped frost or a touch's firework is still changing), or while `autoSway` is on (it never stops moving). `light`, `flare`,
   `sheen` and `dof` don't animate. Otherwise, stop
   drawing once `|target − offset|` is below ~0.0005 and redraw when the sensor moves it again.
-- **Uniform count:** the shader has about 45 uniforms (~58 floats) and 4 textures (ES 2.0 guarantees 8). Every current phone allows far
+- **Uniform count:** the shader has about 55 uniforms (~90 floats) and 5 textures (ES 2.0 guarantees 8). Every current phone allows far
   more, but a GPU at the bare ES 2.0 minimum (16 vec4s) could fail to link it: check the link log.
 - **Video loops** cost more battery than any shader effect (a hardware video decoder runs the whole
   time): see **Video loop** in section 4.
@@ -440,6 +513,18 @@ On at least three phones (a budget one, a flagship, and a 20:9 or taller one):
       whole car with soft blurred bands, and so does a 21:9 phone.
 - [ ] Smooth at 30 fps on the budget phone, and no rendering while the wallpaper is hidden.
 
+Winter pack (compare with `reference/frames/winter-*`):
+
+- [ ] `winter-window`: frost on the glass, not on the frame, the lantern or the pine branch. No snow inside the room.
+- [ ] `winter-santa`: no Santa at rest. He looks out at the right of the chimney at one full tilt, not the other.
+- [ ] `winter-couple`, `winter-skyline`: fireworks go off by themselves, behind the couple, the mountains and the towers.
+- [ ] `winter-clocktower`: the hands match the phone's clock and stay on the face at full tilt. Set the phone to
+      23:59: fireworks start at 00:00 and stop at 00:05.
+- [ ] Touch: a finger wipes the frost exactly where it is, also while tilted, and it's back after about 9 s. A tap
+      sets off a firework right there, holding 1.5 s a much bigger one.
+- [ ] A page swipe or a long press on the launcher leaves no spark hanging in the sky (`ACTION_CANCEL`).
+- [ ] The other packs look the same as before (their new keys are all off).
+
 ## 10. Not done yet (web side)
 
 - **Reference frames for every screen shape:** `npm run android:export` writes the web preview's
@@ -451,17 +536,36 @@ On at least three phones (a budget one, a flagship, and a 20:9 or taller one):
 
 ## 11. Content sync and app updates (website API)
 
-New wallpapers and new APKs reach installed apps through two public endpoints on the website. No
-key or login: **the app needs only the website's `https://` address** (ask the web side for it).
+New wallpapers and new APKs reach installed apps through three public endpoints on the website. No
+key or login: **the app needs only the website's address**, `https://auradepth.me`.
 Don't put Supabase or ImageKit keys in the APK; the database refuses the public key anyway.
 
 | Endpoint | For |
 |---|---|
+| `GET /api/sync-state` | Did anything change? Ask this first |
 | `GET /api/packs` | All published wallpapers: new, changed and removed ones, without a new APK |
 | `GET /api/app-update` | The latest APK: update dialog and notification |
 
 A shader or Kotlin change still needs a new APK. Wallpapers, titles, categories and config don't.
 The class names below are suggestions; fit them to the app.
+
+### `GET /api/sync-state`
+
+```json
+{
+  "packsVersion": "bedbe785eb088ec6",
+  "appVersionCode": 6,
+  "notBefore": "2026-12-23T10:35:00.000Z"
+}
+```
+
+- Send the saved `ETag` as `If-None-Match`. `304` (no body) means nothing changed: stop there.
+- `packsVersion` differs from the last synced one: fetch `/api/packs` (its `version` is the same
+  string). It is an opaque string, not a date: compare it only for equality.
+- `appVersionCode` is higher than `BuildConfig.VERSION_CODE`: fetch `/api/app-update`. It and
+  `notBefore` are `null` while no release is published.
+
+All three endpoints answer `500` when the database is unreachable: keep what's on the phone.
 
 ### `GET /api/packs`
 
@@ -530,26 +634,27 @@ Decode images as in section 4, at full size (no density scaling, no `inSampleSiz
 
 ```json
 {
-  "versionCode": 2,
-  "versionName": "1.1.0",
-  "apkUrl": "https://...",
-  "apkSize": "24 MB",
+  "versionCode": 6,
+  "versionName": "1.1.4",
+  "apkUrl": "https://github.com/deepika020405/3Ddemoproject/releases/download/v1.1.4/Auradepth-v1.1.4.apk",
+  "apkSize": "28 MB",
+  "apkSha256": "<64 lowercase hex digits>",
+  "notBefore": "2026-12-23T10:35:00.000Z",
   "releaseNotes": "New wallpapers and smoother motion.",
-  "forceUpdate": false,
-  "updatedAt": "2026-12-22T10:00:00.000Z"
+  "forceUpdate": false
 }
 ```
 
-Every field except `forceUpdate` can be `null`; until the first release is entered in the admin
-dashboard, most are. `apkSize` is display text and `releaseNotes` can have several lines.
+Until a complete release is entered in the admin dashboard, every field except `forceUpdate` is
+`null`. After that only `apkSize` and `releaseNotes` can be. `apkSize` is display text and `releaseNotes` can have several lines.
 
 **There is an update only when** `versionCode` and `apkUrl` are both set and
-`versionCode > BuildConfig.VERSION_CODE`. Compare the code, never `versionName`.
+`versionCode > BuildConfig.VERSION_CODE`, and only from `notBefore` on (5 minutes after publishing).
+Install only a download whose SHA-256 is `apkSha256`. Compare the code, never `versionName`.
 
 - **Dialog** on app start: `versionName`, `apkSize`, `releaseNotes`, and the buttons **Update now** and
   **Later**. With `forceUpdate: true`, no Later button and the dialog can't be dismissed.
-- **Update now** opens `apkUrl` in the browser (`Intent.ACTION_VIEW`), which downloads it; the user
-  opens the file to install.
+- **Update now** downloads `apkUrl`, checks `apkSha256` and opens Android's installer.
 - A failed check shows nothing and never blocks the app.
 
 ### Background check and notifications (`UpdateCheckWorker`)
@@ -569,10 +674,10 @@ dashboard, most are. `apkSize` is display text and `releaseNotes` can have sever
 1. Raise `versionCode` (whole number, higher every time) and `versionName`.
 2. Build the release APK **with the same keystore as before**. Android refuses to install an update
    signed with another key, so back the keystore up and never commit it.
-3. Upload the APK somewhere with a public `https://` download link that works without a login (files on
-   a private GitHub repo's releases don't).
-4. Send the web side the link, `versionName`, `versionCode`, size and release notes. They enter them in
-   `/admin` → **APK & site**. Do this last: apps offer the update as soon as it's saved.
+3. Publish it on the GitHub releases of `deepika020405/3Ddemoproject` with its `.apk.sha256` file. The
+   repo must stay public. The dashboard accepts only links from there or from the website itself.
+4. Send the web side the link, `versionName`, `versionCode`, SHA-256, size and release notes. They enter them in
+   `/admin` → **APK & site**. Do this last: apps offer the update 5 minutes after it's saved.
 
 ### Done when
 

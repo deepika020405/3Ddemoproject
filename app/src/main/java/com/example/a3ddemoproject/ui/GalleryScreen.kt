@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,7 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.a3ddemoproject.community.Reaction
 import com.example.a3ddemoproject.ui.theme.AuraBlue
 import com.example.a3ddemoproject.ui.theme.AuraCyan
 import com.example.a3ddemoproject.ui.theme.AuraMagenta
@@ -72,9 +76,12 @@ fun GalleryScreen(
     openCategory: WallpaperCategory?,
     selectedPackId: String,
     tunedPackIds: Set<String>,
+    likeCounts: Map<String, Long>,
+    userReactions: Map<String, Reaction>,
     onOpenCategory: (WallpaperCategory) -> Unit,
     onCloseCategory: () -> Unit,
     onOpenPack: (WallpaperPack) -> Unit,
+    onOpenPolls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (openCategory == null) {
@@ -178,12 +185,21 @@ fun GalleryScreen(
                                 pack = pack,
                                 isLive = pack.id == selectedPackId,
                                 isTuned = pack.id in tunedPackIds,
+                                likeCount = likeCounts[pack.id] ?: 0L,
+                                isLikedByUser = userReactions[pack.id] == Reaction.LIKE,
                                 onClick = { onOpenPack(pack) },
                                 modifier = Modifier.width(142.dp),
                             )
                         }
                     }
                 }
+            }
+
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                PollsHomeCard(
+                    onClick = onOpenPolls,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
         return
@@ -236,8 +252,50 @@ fun GalleryScreen(
                 pack = pack,
                 isLive = pack.id == selectedPackId,
                 isTuned = pack.id in tunedPackIds,
+                likeCount = likeCounts[pack.id] ?: 0L,
+                isLikedByUser = userReactions[pack.id] == Reaction.LIKE,
                 onClick = { onOpenPack(pack) },
             )
+        }
+    }
+}
+
+@Composable
+private fun PollsHomeCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Vote: what should we build next?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Pick the next 3D wallpaper pack category in our community poll.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+            ) {
+                Text("Open polls")
+            }
         }
     }
 }
@@ -558,6 +616,8 @@ private fun PackCard(
     pack: WallpaperPack,
     isLive: Boolean,
     isTuned: Boolean,
+    likeCount: Long,
+    isLikedByUser: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -593,6 +653,34 @@ private fun PackCard(
                         .aspectRatio(CARD_ASPECT)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 )
+            }
+
+            // Like count badge only (dislike counts are intentionally hidden from users).
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isLikedByUser) ThumbUpFilledIcon else ThumbUpOutlineIcon,
+                        contentDescription = "Likes",
+                        tint = if (isLikedByUser) AuraCyan else OnScrim,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = likeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isLikedByUser) AuraCyan else OnScrim,
+                    )
+                }
             }
 
             StatusBadgesRow(

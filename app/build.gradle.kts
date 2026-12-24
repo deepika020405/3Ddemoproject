@@ -48,6 +48,7 @@ android {
         buildConfigField("String", "SUPABASE_URL", configValue("SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_ANON_KEY", configValue("SUPABASE_ANON_KEY"))
         buildConfigField("String", "SUPPORT_WEBSITE_URL", configValue("SUPPORT_WEBSITE_URL"))
+        buildConfigField("String", "WHATSAPP_NUMBER", configValue("WHATSAPP_NUMBER"))
     }
 
     if (hasReleaseSigning) {

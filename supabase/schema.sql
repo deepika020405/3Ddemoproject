@@ -274,4 +274,232 @@ revoke delete on table public.user_devices from authenticated;
 grant select on table public.user_devices to authenticated;
 grant select on table public.login_events to authenticated;
 
+-- =========================================================
+-- Community Features: Feedback, Like/Dislike, Polls
+-- =========================================================
+
+-- FEEDBACK
+create table if not exists public.wallpaper_feedback (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+    wallpaper_id text check (char_length(wallpaper_id) <= 100),
+    rating smallint check (rating between 1 and 5),
+    message text check (char_length(message) <= 1000),
+    created_at timestamptz not null default now(),
+    check (rating is not null or char_length(trim(coalesce(message, ''))) > 0)
+);
+
+alter table public.wallpaper_feedback enable row level security;
+
+drop policy if exists "feedback insert own" on public.wallpaper_feedback;
+create policy "feedback insert own"
+    on public.wallpaper_feedback
+    for insert
+    to authenticated
+    with check (user_id = auth.uid());
+
+drop policy if exists "feedback read own" on public.wallpaper_feedback;
+create policy "feedback read own"
+    on public.wallpaper_feedback
+    for select
+    to authenticated
+    using (user_id = auth.uid());
+
+-- LIKE / DISLIKE
+create table if not exists public.wallpaper_reactions (
+    user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+    wallpaper_id text not null check (char_length(wallpaper_id) <= 100),
+    reaction smallint not null check (reaction in (1, -1)),
+    updated_at timestamptz not null default now(),
+    primary key (user_id, wallpaper_id)
+);
+
+alter table public.wallpaper_reactions enable row level security;
+
+drop policy if exists "reactions read own" on public.wallpaper_reactions;
+create policy "reactions read own"
+    on public.wallpaper_reactions
+    for select
+    to authenticated
+    using (user_id = auth.uid());
+
+drop policy if exists "reactions insert own" on public.wallpaper_reactions;
+create policy "reactions insert own"
+    on public.wallpaper_reactions
+    for insert
+    to authenticated
+    with check (user_id = auth.uid());
+
+drop policy if exists "reactions update own" on public.wallpaper_reactions;
+create policy "reactions update own"
+    on public.wallpaper_reactions
+    for update
+    to authenticated
+    using (user_id = auth.uid())
+    with check (user_id = auth.uid());
+
+drop policy if exists "reactions delete own" on public.wallpaper_reactions;
+create policy "reactions delete own"
+    on public.wallpaper_reactions
+    for delete
+    to authenticated
+    using (user_id = auth.uid());
+
+create or replace function public.get_reaction_counts()
+returns table (wallpaper_id text, likes bigint, dislikes bigint)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+    select wallpaper_id,
+           count(*) filter (where reaction = 1),
+           count(*) filter (where reaction = -1)
+    from public.wallpaper_reactions
+    group by wallpaper_id;
+$$;
+
+revoke all on function public.get_reaction_counts() from public, anon;
+grant execute on function public.get_reaction_counts() to authenticated;
+
+-- POLLS
+create table if not exists public.polls (
+    id uuid primary key default gen_random_uuid(),
+    title text not null,
+    description text,
+    is_active boolean not null default true,
+    closes_at timestamptz,
+    created_at timestamptz not null default now()
+);
+
+create table if not exists public.poll_options (
+    id uuid primary key default gen_random_uuid(),
+    poll_id uuid not null references public.polls (id) on delete cascade,
+    label text not null,
+    sort_order int not null default 0
+);
+
+create table if not exists public.poll_votes (
+    poll_id uuid not null references public.polls (id) on delete cascade,
+    user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+    option_id uuid not null references public.poll_options (id) on delete cascade,
+    voted_at timestamptz not null default now(),
+    primary key (poll_id, user_id)
+);
+
+alter table public.polls enable row level security;
+alter table public.poll_options enable row level security;
+alter table public.poll_votes enable row level security;
+
+drop policy if exists "polls read active" on public.polls;
+create policy "polls read active"
+    on public.polls
+    for select
+    to authenticated
+    using (is_active);
+
+drop policy if exists "options read active" on public.poll_options;
+create policy "options read active"
+    on public.poll_options
+    for select
+    to authenticated
+    using (exists (
+        select 1
+        from public.polls p
+        where p.id = poll_id and p.is_active
+    ));
+
+drop policy if exists "votes read own" on public.poll_votes;
+create policy "votes read own"
+    on public.poll_votes
+    for select
+    to authenticated
+    using (user_id = auth.uid());
+
+-- Votes are written ONLY through cast_vote() below. There is no insert policy on purpose.
+
+create or replace function public.cast_vote(p_poll_id uuid, p_option_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'not authenticated';
+    end if;
+
+    if not exists (
+        select 1
+        from public.polls p
+        join public.poll_options o on o.poll_id = p.id
+        where p.id = p_poll_id
+          and o.id = p_option_id
+          and p.is_active
+          and (p.closes_at is null or p.closes_at > now())
+    ) then
+        raise exception 'invalid or closed poll';
+    end if;
+
+    insert into public.poll_votes (poll_id, user_id, option_id)
+    values (p_poll_id, auth.uid(), p_option_id)
+    on conflict (poll_id, user_id)
+    do update set option_id = excluded.option_id, voted_at = now();
+end;
+$$;
+
+create or replace function public.get_poll_results(p_poll_id uuid)
+returns table (option_id uuid, label text, votes bigint)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+    select o.id, o.label, count(v.user_id)
+    from public.poll_options o
+    left join public.poll_votes v on v.option_id = o.id
+    where o.poll_id = p_poll_id
+    group by o.id, o.label, o.sort_order
+    order by o.sort_order;
+$$;
+
+revoke all on function public.cast_vote(uuid, uuid) from public, anon;
+revoke all on function public.get_poll_results(uuid) from public, anon;
+grant execute on function public.cast_vote(uuid, uuid) to authenticated;
+grant execute on function public.get_poll_results(uuid) to authenticated;
+
+-- Community table grants
+revoke all on table public.wallpaper_feedback from anon;
+revoke all on table public.wallpaper_reactions from anon;
+revoke all on table public.polls from anon;
+revoke all on table public.poll_options from anon;
+revoke all on table public.poll_votes from anon;
+
+grant select, insert on table public.wallpaper_feedback to authenticated;
+grant select, insert, update, delete on table public.wallpaper_reactions to authenticated;
+grant select on table public.polls to authenticated;
+grant select on table public.poll_options to authenticated;
+revoke insert, update, delete on table public.poll_votes from authenticated;
+grant select on table public.poll_votes to authenticated;
+
+-- Seed first poll (safe to re-run; skips if title already exists)
+with p as (
+    insert into public.polls (title, description)
+    select 'Next wallpaper pack?', 'Vote for what we should build next'
+    where not exists (
+        select 1 from public.polls where title = 'Next wallpaper pack?'
+    )
+    returning id
+)
+insert into public.poll_options (poll_id, label, sort_order)
+select p.id, x.label, x.ord
+from p,
+    (values
+        ('Cyberpunk Rain', 1),
+        ('Lo-fi Rooms', 2),
+        ('Space Odyssey', 3),
+        ('Anime Streets', 4),
+        ('Nature Macro', 5)
+    ) as x(label, ord);
+
 notify pgrst, 'reload schema';

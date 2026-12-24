@@ -1,0 +1,89 @@
+{
+  "movement": 0.12,
+  "zoom": 1.147,
+  "smoothing": 0.1,
+  "spring": 0,
+  "autoSway": true,
+  "vertical": 0.2,
+  "sensitivity": 1.5,
+  "focusDepth": 0.5,
+  "dof": 0,
+  "sheen": 0.3,
+  "glow": 0,
+  "fog": 0.2,
+  "rain": 0,
+  "surf": 0,
+  "sparkle": 0,
+  "leaves": 0,
+  "fireflies": 0,
+  "stars": 0,
+  "light": 0.6,
+  "ripple": 0,
+  "dust": 0,
+  "drift": 0,
+  "spin": 0,
+  "spinArea": [
+    0.2,
+    0.3,
+    0.8,
+    0.45
+  ],
+  "spinAngle": 0,
+  "fall": 0,
+  "fallArea": [
+    0.4,
+    0.4,
+    0.6,
+    0.7
+  ],
+  "flicker": 0.8,
+  "traffic": 0,
+  "flare": 0,
+  "flareAt": [
+    0.5,
+    0.2
+  ],
+  "glass": 0,
+  "glassArea": [
+    0,
+    0,
+    1,
+    1
+  ],
+  "wind": 0,
+  "windArea": [
+    0.3,
+    0.3,
+    0.7,
+    0.7
+  ],
+  "petals": 0,
+  "snow": 0.9,
+  "snowFront": 0.3,
+  "frost": 1,
+  "frostArea": [
+    0.1,
+    0.08,
+    0.9,
+    0.73
+  ],
+  "fireworks": 0,
+  "midnight": 0,
+  "clock": 0,
+  "clockArea": [
+    0.35,
+    0.45,
+    0.65,
+    0.6
+  ],
+  "unlockZoom": 0.1,
+  "focusX": 0.5,
+  "focusY": 0.5,
+  "fit": "cover",
+  "subject": [
+    0,
+    0,
+    1,
+    0.679
+  ]
+}

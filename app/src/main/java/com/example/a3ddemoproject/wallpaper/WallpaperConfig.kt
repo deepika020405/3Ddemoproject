@@ -60,6 +60,15 @@ data class WallpaperConfig(
     val wind: Float = 0f,
     val windArea: Area = Area(0.3f, 0.3f, 0.7f, 0.7f),
     val petals: Float = 0f,
+    val snow: Float = 0f,
+    /** Depth of the nearest flakes (0..1). Defaults to 1 so missing key doesn't hide snow behind everything. */
+    val snowFront: Float = 1f,
+    val frost: Float = 0f,
+    val frostArea: Area = Area(0f, 0f, 1f, 1f),
+    val fireworks: Float = 0f,
+    val midnight: Float = 0f,
+    val clock: Float = 0f,
+    val clockArea: Area = Area(0.35f, 0.45f, 0.65f, 0.6f),
     /** Extra zoom the wallpaper settles from when it appears. 0 = off. */
     val unlockZoom: Float = 0.1f,
     /** Image point the crop centres on, 0..1 with 0 = left / top. */
@@ -123,7 +132,11 @@ data class WallpaperConfig(
         get() = glow > 0f || fog > 0f || rain > 0f || surf > 0f || sparkle > 0f ||
             leaves > 0f || fireflies > 0f || stars > 0f || ripple > 0f || dust > 0f ||
             drift > 0f || spin > 0f || fall > 0f || flicker > 0f || traffic > 0f ||
-            glass > 0f || wind > 0f || petals > 0f
+            glass > 0f || wind > 0f || petals > 0f || snow > 0f || fireworks > 0f
+
+    /** True when the wallpaper accepts touch input (wiping frost or launching fireworks). */
+    val hasInteractiveTouch: Boolean
+        get() = frost > 0f || fireworks > 0f
 
     /** `uFit`: 1 = smart, 0 = cover. */
     val fitUniform: Float get() = if (smartFit) 1f else 0f
@@ -200,6 +213,14 @@ data class WallpaperConfig(
         put("wind", wind.round())
         put("windArea", windArea.toJsonArray())
         put("petals", petals.round())
+        put("snow", snow.round())
+        put("snowFront", snowFront.round())
+        put("frost", frost.round())
+        put("frostArea", frostArea.toJsonArray())
+        put("fireworks", fireworks.round())
+        put("midnight", midnight.round())
+        put("clock", clock.round())
+        put("clockArea", clockArea.toJsonArray())
         put("unlockZoom", unlockZoom.round())
         put("focusX", focusX.round())
         put("focusY", focusY.round())
@@ -313,6 +334,14 @@ data class WallpaperConfig(
             wind = json.float("wind", base.wind),
             windArea = json.area("windArea", base.windArea),
             petals = json.float("petals", base.petals),
+            snow = json.float("snow", base.snow),
+            snowFront = json.float("snowFront", base.snowFront),
+            frost = json.float("frost", base.frost),
+            frostArea = json.area("frostArea", base.frostArea),
+            fireworks = json.float("fireworks", base.fireworks),
+            midnight = json.float("midnight", base.midnight),
+            clock = json.float("clock", base.clock),
+            clockArea = json.area("clockArea", base.clockArea),
             unlockZoom = json.float("unlockZoom", base.unlockZoom),
             focusX = json.float("focusX", base.focusX),
             focusY = json.float("focusY", base.focusY),

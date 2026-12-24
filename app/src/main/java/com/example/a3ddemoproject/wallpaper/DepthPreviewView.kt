@@ -10,8 +10,11 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.os.SystemClock
 import android.util.Log
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
+import java.util.Calendar
+import java.util.TimeZone
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -26,6 +29,11 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
 
     private val depthRenderer = DepthRenderer(context)
     private val motion = MotionController()
+    private val touchEffects = TouchEffects()
+    private val touchQueue = TouchInputQueue()
+    private val burstsBuffer = FloatArray(TouchEffects.MAX_BURSTS * 4)
+    private val clockHandsBuffer = FloatArray(3)
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val gyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -144,6 +152,59 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
         shownSinceMs = SystemClock.elapsedRealtime()
     }
 
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!config.hasInteractiveTouch && activePointerId == MotionEvent.INVALID_POINTER_ID) {
+            return super.onTouchEvent(event)
+        }
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return super.onTouchEvent(event)
+
+        val nowMs = SystemClock.elapsedRealtime()
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
+                val sx = (event.getX(0) / w).coerceIn(0f, 1f)
+                val sy = (event.getY(0) / h).coerceIn(0f, 1f)
+                touchQueue.enqueue(TouchInputQueue.Event.Down(sx, sy, nowMs))
+                true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx >= 0) {
+                    val sx = (event.getX(idx) / w).coerceIn(0f, 1f)
+                    val sy = (event.getY(idx) / h).coerceIn(0f, 1f)
+                    touchQueue.enqueue(TouchInputQueue.Event.Move(sx, sy))
+                }
+                true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activePointerId) {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    touchQueue.enqueue(TouchInputQueue.Event.Up(nowMs))
+                }
+                true
+            }
+            MotionEvent.ACTION_UP -> {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                touchQueue.enqueue(TouchInputQueue.Event.Up(nowMs))
+                performClick()
+                true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                touchQueue.enqueue(TouchInputQueue.Event.Cancel)
+                true
+            }
+            else -> super.onTouchEvent(event)
+        }
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         registerSensors()
@@ -207,7 +268,11 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            depthRenderer.applyPendingPack()
+            val packChanged = depthRenderer.applyPendingPack()
+            if (packChanged) {
+                touchQueue.clear()
+                touchEffects.reset()
+            }
             val activeConfig = config
             val nowNanos = System.nanoTime()
             val dt = if (lastFrameNanos == 0L) {
@@ -220,11 +285,48 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
             val nowMs = SystemClock.elapsedRealtime()
             motion.update(dt, nowMs, activeConfig)
 
+            touchQueue.drainTo(
+                effects = touchEffects,
+                config = activeConfig,
+                offsetX = motion.offsetX,
+                offsetY = motion.offsetY,
+                screenAspect = depthRenderer.surfaceAspect,
+                imageAspect = depthRenderer.imageAspect,
+            )
+            if (touchEffects.update(dt, nowMs)) {
+                depthRenderer.uploadWipe(touchEffects.wipe)
+            }
+            touchEffects.copyBurstsTo(burstsBuffer)
+
+            val cal = Calendar.getInstance(TimeZone.getDefault())
+            val fireworksStrength = TouchEffects.fireworksNow(activeConfig, cal)
+            val clockHands = if (activeConfig.clock > 0f) {
+                val h = TouchEffects.clockHands(cal)
+                clockHandsBuffer[0] = h[0]
+                clockHandsBuffer[1] = h[1]
+                clockHandsBuffer[2] = h[2]
+                clockHandsBuffer
+            } else {
+                clockHandsBuffer[0] = 0f
+                clockHandsBuffer[1] = 0f
+                clockHandsBuffer[2] = 0f
+                clockHandsBuffer
+            }
+
             val shownForMs = (nowMs - shownSinceMs).toFloat()
             val unlock = WallpaperConfig.unlockZoomFactor(activeConfig.unlockZoom, shownForMs)
             val timeSec = ((nowMs / 1000.0) % 1000.0).toFloat()
 
-            depthRenderer.draw(activeConfig, motion.offsetX, motion.offsetY, unlock, timeSec)
+            depthRenderer.draw(
+                config = activeConfig,
+                offsetX = motion.offsetX,
+                offsetY = motion.offsetY,
+                unlock = unlock,
+                timeSec = timeSec,
+                fireworksStrength = fireworksStrength,
+                bursts = burstsBuffer,
+                clockHands = clockHands,
+            )
         }
     }
 

@@ -3,6 +3,8 @@ package com.example.a3ddemoproject
 import android.Manifest
 import android.app.WallpaperManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -39,6 +41,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,8 +63,21 @@ import com.example.a3ddemoproject.BuildConfig
 import com.example.a3ddemoproject.auth.AuthResult
 import com.example.a3ddemoproject.auth.AuthStore
 import com.example.a3ddemoproject.auth.SupabaseAuthClient
+import com.example.a3ddemoproject.community.CommunityResult
+import com.example.a3ddemoproject.community.CustomRequestHelper
+import com.example.a3ddemoproject.community.FeedbackSubmission
+import com.example.a3ddemoproject.community.FeedbackValidator
+import com.example.a3ddemoproject.community.Reaction
+import com.example.a3ddemoproject.community.ReactionCounts
+import com.example.a3ddemoproject.community.ReactionLogic
+import com.example.a3ddemoproject.community.ReactionSnapshot
+import com.example.a3ddemoproject.community.SupabaseCommunityClient
 import com.example.a3ddemoproject.ui.AuthScreen
+import com.example.a3ddemoproject.ui.CustomRequestSheet
+import com.example.a3ddemoproject.ui.FeedbackScreen
+import com.example.a3ddemoproject.ui.FeedbackSheet
 import com.example.a3ddemoproject.ui.GalleryScreen
+import com.example.a3ddemoproject.ui.PollsScreen
 import com.example.a3ddemoproject.ui.PreviewScreen
 import com.example.a3ddemoproject.ui.ProfileScreen
 import com.example.a3ddemoproject.ui.theme._3DdemoprojectTheme
@@ -161,6 +177,105 @@ private fun DepthWallpaperApp(
     var packs by remember { mutableStateOf(WallpaperPacks.all(context)) }
     var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var dismissedUpdateCode by rememberSaveable { mutableIntStateOf(-1) }
+    val communityClient = remember { SupabaseCommunityClient() }
+    var showFeedbackSheet by rememberSaveable { mutableStateOf(false) }
+    var feedbackWallpaperId by rememberSaveable { mutableStateOf<String?>(null) }
+    var feedbackWallpaperTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastFeedbackSentAtMs by rememberSaveable { mutableLongStateOf(0L) }
+    var showCustomRequestSheet by rememberSaveable { mutableStateOf(false) }
+    var showPollsScreen by rememberSaveable { mutableStateOf(false) }
+    var reactionSnapshot by remember(session?.userId) { mutableStateOf(ReactionSnapshot()) }
+    var reactionCountsInFlight by remember(session?.userId) { mutableStateOf(false) }
+    var inFlightReactionPacks by remember(session?.userId) { mutableStateOf(emptySet<String>()) }
+    var lastReactionTapMs by remember(session?.userId) { mutableStateOf(emptyMap<String, Long>()) }
+
+    // Fetch the signed-in user's reactions + aggregate counts in two single calls (cached ~5 min).
+    LaunchedEffect(session?.userId) {
+        val activeSession = session ?: return@LaunchedEffect
+        val nowMs = System.currentTimeMillis()
+        if (reactionSnapshot.isFresh(nowMs) || reactionCountsInFlight) return@LaunchedEffect
+        reactionCountsInFlight = true
+        val onRefreshed: (com.example.a3ddemoproject.auth.AuthSession) -> Unit = { refreshed ->
+            authStore.saveSession(refreshed)
+            session = refreshed
+        }
+        val myRes = communityClient.fetchMyReactions(activeSession, onRefreshed)
+        val countsRes = communityClient.fetchReactionCounts(activeSession, onRefreshed)
+        reactionCountsInFlight = false
+        if (session?.userId != activeSession.userId) return@LaunchedEffect
+        if (myRes is CommunityResult.Success || countsRes is CommunityResult.Success) {
+            reactionSnapshot = ReactionSnapshot(
+                userReactions = (myRes as? CommunityResult.Success)?.value
+                    ?: reactionSnapshot.userReactions,
+                counts = (countsRes as? CommunityResult.Success)?.value
+                    ?: reactionSnapshot.counts,
+                fetchedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun toggleReaction(wallpaperId: String, tapped: Reaction) {
+        val activeSession = session
+        if (activeSession == null) {
+            toast(context, "Sign in to continue")
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val prevTap = lastReactionTapMs[wallpaperId] ?: 0L
+        if (ReactionLogic.shouldDebounce(prevTap, nowMs) || wallpaperId in inFlightReactionPacks) {
+            return
+        }
+        lastReactionTapMs = lastReactionTapMs + (wallpaperId to nowMs)
+
+        val prevReaction = reactionSnapshot.userReactions[wallpaperId] ?: Reaction.NONE
+        val prevCounts = reactionSnapshot.counts[wallpaperId] ?: ReactionCounts()
+        val (nextReaction, nextCounts) = ReactionLogic.applyTransition(prevReaction, prevCounts, tapped)
+
+        // Optimistic UI update
+        val updatedUserMap = if (nextReaction == Reaction.NONE) {
+            reactionSnapshot.userReactions - wallpaperId
+        } else {
+            reactionSnapshot.userReactions + (wallpaperId to nextReaction)
+        }
+        reactionSnapshot = reactionSnapshot.copy(
+            userReactions = updatedUserMap,
+            counts = reactionSnapshot.counts + (wallpaperId to nextCounts),
+        )
+        inFlightReactionPacks = inFlightReactionPacks + wallpaperId
+
+        scope.launch {
+            val result = communityClient.setReaction(
+                session = activeSession,
+                wallpaperId = wallpaperId,
+                reaction = nextReaction,
+                onSessionRefreshed = { refreshed ->
+                    authStore.saveSession(refreshed)
+                    session = refreshed
+                },
+            )
+            inFlightReactionPacks = inFlightReactionPacks - wallpaperId
+            if (result !is CommunityResult.Success) {
+                // Roll back optimistic change for this wallpaper on failure
+                val rollbackUserMap = if (prevReaction == Reaction.NONE) {
+                    reactionSnapshot.userReactions - wallpaperId
+                } else {
+                    reactionSnapshot.userReactions + (wallpaperId to prevReaction)
+                }
+                reactionSnapshot = reactionSnapshot.copy(
+                    userReactions = rollbackUserMap,
+                    counts = reactionSnapshot.counts + (wallpaperId to prevCounts),
+                )
+                val errorMessage = when (result) {
+                    is CommunityResult.Unauthorized -> result.message
+                    is CommunityResult.Error -> result.message
+                    is CommunityResult.Success -> ""
+                }
+                if (errorMessage.isNotBlank()) {
+                    Toast.makeText(context, errorMessage, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -323,6 +438,57 @@ private fun DepthWallpaperApp(
         }
     }
 
+    fun submitFeedbackRequest(
+        submission: FeedbackSubmission,
+        onDone: (error: String?) -> Unit,
+    ) {
+        val activeSession = session
+        if (activeSession == null) {
+            onDone("Sign in to continue.")
+            return
+        }
+        val waitSeconds = FeedbackValidator.cooldownSecondsLeft(
+            lastSentAtMs = lastFeedbackSentAtMs,
+            nowMs = System.currentTimeMillis(),
+        )
+        if (waitSeconds > 0) {
+            onDone("Please wait ${waitSeconds}s before sending again.")
+            return
+        }
+        scope.launch {
+            when (
+                val res = communityClient.submitFeedback(
+                    session = activeSession,
+                    submission = submission,
+                    onSessionRefreshed = { refreshed ->
+                        authStore.saveSession(refreshed)
+                        session = refreshed
+                    },
+                )
+            ) {
+                is CommunityResult.Success -> {
+                    lastFeedbackSentAtMs = System.currentTimeMillis()
+                    onDone(null)
+                }
+                is CommunityResult.Unauthorized -> onDone(res.message)
+                is CommunityResult.Error -> onDone(res.message)
+            }
+        }
+    }
+
+    val feedbackSheet: @Composable () -> Unit = {
+        if (showFeedbackSheet) {
+            FeedbackSheet(
+                isSignedIn = session != null,
+                wallpaperId = feedbackWallpaperId,
+                wallpaperTitle = feedbackWallpaperTitle,
+                lastSentAtMs = lastFeedbackSentAtMs,
+                onDismiss = { showFeedbackSheet = false },
+                onSubmit = ::submitFeedbackRequest,
+            )
+        }
+    }
+
     val currentSession = session
     if (currentSession == null) {
         AuthScreen(
@@ -358,6 +524,7 @@ private fun DepthWallpaperApp(
     fun handleSignOut() {
         val toSignOut = currentSession
         activeTabName = MainTab.WALLPAPERS.name
+        showPollsScreen = false
         authStore.clearSession()
         session = null
         scope.launch(Dispatchers.IO) {
@@ -367,8 +534,22 @@ private fun DepthWallpaperApp(
     }
 
     val pack = packs.firstOrNull { it.id == openPackId }
+    if (showPollsScreen && pack == null) {
+        BackHandler { showPollsScreen = false }
+        PollsScreen(
+            session = session,
+            communityClient = communityClient,
+            onSessionRefreshed = { refreshed ->
+                authStore.saveSession(refreshed)
+                session = refreshed
+            },
+            onBack = { showPollsScreen = false },
+        )
+        updateDialog()
+        return
+    }
     if (pack == null) {
-        if (activeTab == MainTab.PROFILE) {
+        if (activeTab == MainTab.PROFILE || activeTab == MainTab.FEEDBACK) {
             BackHandler { activeTabName = MainTab.WALLPAPERS.name }
         } else {
             val openCategory = categories.firstOrNull { it.id == openCategoryId }
@@ -395,6 +576,17 @@ private fun DepthWallpaperApp(
                         label = { Text("Wallpapers") },
                     )
                     NavigationBarItem(
+                        selected = activeTab == MainTab.FEEDBACK,
+                        onClick = { activeTabName = MainTab.FEEDBACK.name },
+                        icon = {
+                            Icon(
+                                imageVector = FeedbackTabIcon,
+                                contentDescription = "Feedback",
+                            )
+                        },
+                        label = { Text("Feedback") },
+                    )
+                    NavigationBarItem(
                         selected = activeTab == MainTab.PROFILE,
                         onClick = { activeTabName = MainTab.PROFILE.name },
                         icon = {
@@ -417,6 +609,14 @@ private fun DepthWallpaperApp(
                     onSignOut = ::handleSignOut,
                     modifier = Modifier.padding(innerPadding),
                 )
+            } else if (activeTab == MainTab.FEEDBACK) {
+                FeedbackScreen(
+                    isSignedIn = session != null,
+                    lastSentAtMs = lastFeedbackSentAtMs,
+                    onSubmit = ::submitFeedbackRequest,
+                    onOpenCustomRequest = { showCustomRequestSheet = true },
+                    modifier = Modifier.padding(innerPadding),
+                )
             } else if (packs.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -432,19 +632,40 @@ private fun DepthWallpaperApp(
                 }
             } else {
                 val openCategory = categories.firstOrNull { it.id == openCategoryId }
+                val likeCounts = remember(reactionSnapshot.counts) {
+                    reactionSnapshot.counts.mapValues { it.value.likes }
+                }
                 GalleryScreen(
                     categories = categories,
                     openCategory = openCategory,
                     selectedPackId = selectedPackId,
                     tunedPackIds = tunedPackIds,
+                    likeCounts = likeCounts,
+                    userReactions = reactionSnapshot.userReactions,
                     onOpenCategory = { openCategoryId = it.id },
                     onCloseCategory = { openCategoryId = null },
                     onOpenPack = { openPackId = it.id },
+                    onOpenPolls = { showPollsScreen = true },
                     modifier = Modifier.padding(innerPadding),
                 )
             }
         }
         updateDialog()
+        feedbackSheet()
+        if (showCustomRequestSheet) {
+            CustomRequestSheet(
+                isSignedIn = session != null,
+                onDismiss = { showCustomRequestSheet = false },
+                onSendRequest = { request ->
+                    showCustomRequestSheet = false
+                    openWhatsAppCustomRequest(
+                        context = context,
+                        rawPhoneNumber = BuildConfig.WHATSAPP_NUMBER,
+                        message = CustomRequestHelper.buildMessage(request),
+                    )
+                },
+            )
+        }
         return
     }
 
@@ -478,8 +699,12 @@ private fun DepthWallpaperApp(
             tunedPackIds = refreshTuned(store, packs)
             toast(context, "Back to the shipped config")
         },
+        reaction = reactionSnapshot.userReactions[pack.id] ?: Reaction.NONE,
+        likeCount = reactionSnapshot.counts[pack.id]?.likes ?: 0L,
+        onToggleReaction = { tapped -> toggleReaction(pack.id, tapped) },
     )
     updateDialog()
+    feedbackSheet()
 }
 
 private sealed class UpdateDialogUiState {
@@ -776,6 +1001,38 @@ private fun openUpdateUrl(context: Context, url: String) {
     }
 }
 
+private fun openWhatsAppCustomRequest(
+    context: Context,
+    rawPhoneNumber: String,
+    message: String,
+) {
+    val url = CustomRequestHelper.buildWhatsAppUrl(rawPhoneNumber, message)
+    if (url == null) {
+        copyMessageToClipboard(context, message, "WhatsApp number not set — message copied to clipboard")
+        return
+    }
+    val uri = Uri.parse(url)
+    val packages = listOf("com.whatsapp", "com.whatsapp.w4b")
+    for (pkg in packages) {
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply { setPackage(pkg) }
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+    // Fallback 1: open wa.me link in browser.
+    if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }.isSuccess) return
+    // Fallback 2: copy message to clipboard with toast.
+    copyMessageToClipboard(context, message, "WhatsApp unavailable — request copied to clipboard")
+}
+
+private fun copyMessageToClipboard(
+    context: Context,
+    message: String,
+    toastMessage: String,
+) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText("Auradepth custom request", message))
+    Toast.makeText(context, toastMessage, Toast.LENGTH_LONG).show()
+}
+
 /** Only stores an override when the values actually differ from what shipped. */
 private fun persist(
     store: WallpaperStore,
@@ -819,7 +1076,37 @@ private fun openLiveWallpaperPicker(context: Context) {
 
 private enum class MainTab {
     WALLPAPERS,
+    FEEDBACK,
     PROFILE,
+}
+
+private val FeedbackTabIcon: ImageVector by lazy {
+    ImageVector.Builder("Feedback", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(20f, 2f)
+            horizontalLineTo(4f)
+            curveTo(2.9f, 2f, 2f, 2.9f, 2f, 4f)
+            verticalLineTo(22f)
+            lineTo(6f, 18f)
+            horizontalLineTo(20f)
+            curveTo(21.1f, 18f, 22f, 17.1f, 22f, 16f)
+            verticalLineTo(4f)
+            curveTo(22f, 2.9f, 21.1f, 2f, 20f, 2f)
+            close()
+            moveTo(13f, 14f)
+            horizontalLineTo(11f)
+            verticalLineTo(12f)
+            horizontalLineTo(13f)
+            verticalLineTo(14f)
+            close()
+            moveTo(13f, 10f)
+            horizontalLineTo(11f)
+            verticalLineTo(6f)
+            horizontalLineTo(13f)
+            verticalLineTo(10f)
+            close()
+        }
+    }.build()
 }
 
 private val WallpapersTabIcon: ImageVector by lazy {
