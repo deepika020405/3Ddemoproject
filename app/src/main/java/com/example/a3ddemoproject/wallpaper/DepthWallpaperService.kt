@@ -296,6 +296,11 @@ class DepthWallpaperService : WallpaperService() {
 
         override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
             if (!WallpaperStore.affectsWallpaper(key)) return
+            if (key == WallpaperStore.KEY_SHADER_REVISION) {
+                renderer?.requestShaderReload()
+                renderThread?.requestRender()
+                return
+            }
             val previousPack = packId
             loadSelection()
             setTouchEventsEnabled(config.hasInteractiveTouch)
@@ -381,6 +386,7 @@ class DepthWallpaperService : WallpaperService() {
 
         override fun onDrawFrame(dt: Float): Boolean {
             val activeRenderer = renderer ?: return false
+            val shaderChanged = activeRenderer.applyPendingShader()
             val packChanged = activeRenderer.applyPendingPack()
             if (packChanged) {
                 touchQueue.clear()
@@ -437,8 +443,10 @@ class DepthWallpaperService : WallpaperService() {
             )
 
             val unlockRunning = visibleForMs < WallpaperConfig.UNLOCK_ZOOM_MS
-            return packChanged ||
-                activeConfig.hasAnimatedEffect ||
+            val animated = activeConfig.hasAnimatedEffect(activeRenderer.shaderMetadata.animatedKeys)
+            return shaderChanged ||
+                packChanged ||
+                animated ||
                 fireworksStrength > 0f ||
                 activeConfig.clock > 0f ||
                 activeConfig.autoSway ||

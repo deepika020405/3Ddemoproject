@@ -38,6 +38,8 @@ object PackSyncManager {
 
     const val WALLPAPERS_DIR_NAME = "wallpapers"
     const val MANIFEST_FILE_NAME = "manifest.json"
+    const val SOURCE_SYNC = "sync"
+    const val SOURCE_CODE = "code"
 
     private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9._-]+$")
     private val syncMutex = Mutex()
@@ -103,9 +105,13 @@ object PackSyncManager {
         val height: Int,
         val updatedAt: String,
         val files: RemotePackFiles,
+        val minAppVersionCode: Int? = null,
+        val source: String = SOURCE_SYNC,
+        val unlockCode: String? = null,
     ) {
         val hasBg: Boolean get() = !files.bg.isNullOrBlank()
         val hasLoop: Boolean get() = !files.loop.isNullOrBlank()
+        val isCustomUnlocked: Boolean get() = source == SOURCE_CODE
 
         fun toWallpaperPack(): WallpaperPack = WallpaperPack(
             id = id,
@@ -116,6 +122,8 @@ object PackSyncManager {
             hasBg = hasBg,
             hasLoop = hasLoop,
             updatedAt = updatedAt,
+            minAppVersionCode = minAppVersionCode,
+            isCustomUnlocked = isCustomUnlocked,
         )
 
         fun toJson(): JSONObject = JSONObject().apply {
@@ -127,6 +135,11 @@ object PackSyncManager {
             put("updatedAt", updatedAt)
             put("hasBg", hasBg)
             put("hasLoop", hasLoop)
+            if (minAppVersionCode != null) put("minAppVersionCode", minAppVersionCode)
+            if (source == SOURCE_CODE) {
+                put("source", SOURCE_CODE)
+                if (!unlockCode.isNullOrBlank()) put("code", unlockCode)
+            }
             put("files", files.toJson())
         }
 
@@ -136,6 +149,13 @@ object PackSyncManager {
                 if (!isSafePackId(id)) return null
                 val files = RemotePackFiles.fromJson(json.optJSONObject("files")) ?: return null
                 val updatedAt = json.nonBlankString("updatedAt") ?: return null
+                val minAppVersionCode = if (json.has("minAppVersionCode") && !json.isNull("minAppVersionCode")) {
+                    json.optInt("minAppVersionCode", -1).takeIf { it > 0 }
+                } else {
+                    null
+                }
+                val source = if (json.nonBlankString("source") == SOURCE_CODE) SOURCE_CODE else SOURCE_SYNC
+                val unlockCode = if (source == SOURCE_CODE) json.nonBlankString("code") else null
                 return ManifestPack(
                     id = id,
                     title = json.nonBlankString("title") ?: id,
@@ -144,6 +164,9 @@ object PackSyncManager {
                     height = json.optInt("height", 0),
                     updatedAt = updatedAt,
                     files = files,
+                    minAppVersionCode = minAppVersionCode,
+                    source = source,
+                    unlockCode = unlockCode,
                 )
             }
         }
@@ -349,10 +372,13 @@ object PackSyncManager {
         serverPackIds: List<String>,
     ): List<String> {
         if (oldManifest == null) return emptyList()
-        return serverPackIds.filter { it !in oldManifest.knownPackIds }.distinct()
+        val unlockedIds = oldManifest.packs.filter { it.isCustomUnlocked }.map { it.id }.toSet()
+        return serverPackIds
+            .filter { it !in oldManifest.knownPackIds && it !in unlockedIds }
+            .distinct()
     }
 
-    /** Computes which removed pack IDs can be deleted from disk (never the active wallpaper). */
+    /** Computes which removed pack IDs can be deleted from disk (never active or unlocked packs). */
     fun computeDeletablePackIds(
         oldManifest: PackManifest?,
         serverPackIds: Set<String>,
@@ -360,9 +386,86 @@ object PackSyncManager {
     ): List<String> {
         if (oldManifest == null) return emptyList()
         return oldManifest.packs
+            .filter { !it.isCustomUnlocked }
             .map { it.id }
             .filter { it !in serverPackIds && it != activePackId }
             .distinct()
+    }
+
+    /**
+     * Installs or updates one unlocked custom wallpaper pack (`source = "code"`), reusing the exact
+     * same atomic downloader and manifest writer as normal sync.
+     */
+    suspend fun installOrUpdateUnlockedPack(
+        context: Context,
+        remote: RemotePack,
+    ): Pair<Boolean, Boolean> = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val appContext = context.applicationContext
+            val rootDir = wallpapersDir(appContext)
+            if (!rootDir.exists() && !rootDir.mkdirs()) {
+                Log.w(TAG, "could not create ${rootDir.absolutePath}")
+                return@withLock false to false
+            }
+
+            val oldManifest = readManifest(appContext)
+            val oldPack = oldManifest?.packs?.firstOrNull { it.id == remote.entry.id }
+            val packDir = File(rootDir, remote.entry.id)
+            val existingFiles = if (packDir.isDirectory) {
+                packDir.list()?.toSet().orEmpty()
+            } else {
+                emptySet()
+            }
+            val plan = planPackUpdate(oldPack, remote.entry, existingFiles)
+            val filesChanged = plan.filesToDownload.isNotEmpty() || plan.filesToDelete.isNotEmpty()
+
+            if (plan.hasChanges || oldPack == null) {
+                if (!packDir.exists() && !packDir.mkdirs()) {
+                    Log.w(TAG, "could not create pack dir for ${remote.entry.id}")
+                    return@withLock false to false
+                }
+                for ((fileName, url) in plan.filesToDownload) {
+                    val isImage = fileName != RemotePackFiles.FILE_LOOP
+                    if (!downloadAtomically(url, File(packDir, fileName), verifyImage = isImage)) {
+                        return@withLock false to false
+                    }
+                }
+                if (plan.configChanged) {
+                    if (!writeTextAtomically(File(packDir, "config.json"), remote.configJson.toString(2))) {
+                        return@withLock false to false
+                    }
+                }
+                for (fileName in plan.filesToDelete) {
+                    File(packDir, fileName).delete()
+                }
+            }
+
+            val existingPacks = oldManifest?.packs.orEmpty()
+            val replaced = existingPacks.any { it.id == remote.entry.id }
+            val nextPacks = if (replaced) {
+                existingPacks.map { if (it.id == remote.entry.id) remote.entry else it }
+            } else {
+                listOf(remote.entry) + existingPacks
+            }
+            val nextManifest = PackManifest(
+                etag = oldManifest?.etag,
+                version = oldManifest?.version,
+                packs = nextPacks,
+                knownPackIds = oldManifest?.knownPackIds.orEmpty(),
+            )
+            if (!writeTextAtomically(manifestFile(appContext), nextManifest.toJson().toString(2))) {
+                return@withLock false to false
+            }
+            WallpaperPacks.invalidateCache()
+
+            val store = WallpaperStore(appContext)
+            val changed = oldPack == null || plan.hasChanges
+            if (changed && store.selectedPackId == remote.entry.id) {
+                val revision = "${System.currentTimeMillis()}:${if (filesChanged) "files" else "cfg"}"
+                store.recordActivePackRevision(revision)
+            }
+            true to changed
+        }
     }
 
     suspend fun sync(
@@ -385,7 +488,9 @@ object PackSyncManager {
             val store = WallpaperStore(appContext)
             val activePackId = store.selectedPackId
             val oldManifest = readManifest(appContext)
-            val oldById = oldManifest?.packs?.associateBy { it.id }.orEmpty()
+            val oldUnlockedPacks = oldManifest?.packs?.filter { it.isCustomUnlocked }.orEmpty()
+            val oldUnlockedIds = oldUnlockedPacks.map { it.id }.toSet()
+            val oldById = oldManifest?.packs?.filter { !it.isCustomUnlocked }?.associateBy { it.id }.orEmpty()
 
             val fetch = fetchPacks(normalizedBase, oldManifest?.etag) ?: return@withLock SyncResult(SyncStatus.ERROR)
             if (fetch.notModified) {
@@ -395,7 +500,8 @@ object PackSyncManager {
             val response = fetch.body?.let(::parseRemoteResponse)
                 ?: return@withLock SyncResult(SyncStatus.ERROR)
 
-            val serverIds = response.packs.map { it.entry.id }
+            val serverPacks = response.packs.filter { it.entry.id !in oldUnlockedIds }
+            val serverIds = serverPacks.map { it.entry.id }
             val serverIdSet = serverIds.toSet()
             val updatedEntries = mutableListOf<ManifestPack>()
             var allSucceeded = true
@@ -403,10 +509,10 @@ object PackSyncManager {
             var activePackChanged = false
             var activePackFilesChanged = false
 
-            val oldOrder = oldManifest?.packs?.map { it.id }.orEmpty()
+            val oldOrder = oldManifest?.packs?.filter { !it.isCustomUnlocked }?.map { it.id }.orEmpty()
             val orderChanged = oldOrder != serverIds
 
-            for (remote in response.packs) {
+            for (remote in serverPacks) {
                 val entry = remote.entry
                 val oldPack = oldById[entry.id]
                 val packDir = File(rootDir, entry.id)
@@ -490,7 +596,8 @@ object PackSyncManager {
                 // Save the new ETag only after every pack succeeded so failed downloads are retried.
                 etag = if (allSucceeded) fetch.etag ?: oldManifest?.etag else oldManifest?.etag,
                 version = if (allSucceeded) response.version ?: oldManifest?.version else oldManifest?.version,
-                packs = updatedEntries,
+                // Always keep unlocked custom packs untouched in the manifest (CLAUDE.md section 12).
+                packs = oldUnlockedPacks + updatedEntries,
                 knownPackIds = knownIds,
             )
 

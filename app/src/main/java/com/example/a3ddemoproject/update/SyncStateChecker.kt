@@ -14,11 +14,13 @@ import org.json.JSONObject
 /**
  * Lightweight poll target at `<SUPPORT_WEBSITE_URL>/api/sync-state`.
  *
- * Returns only `packsVersion`, `appVersionCode`, and optional `notBefore` so periodic
- * checks can short-circuit on HTTP 304 (ETag) without fetching `/api/packs` or `/api/app-update`.
+ * Returns `packsVersion`, `shaderVersion`, `appVersionCode`, and optional `notBefore` so periodic
+ * checks can short-circuit on HTTP 304 (ETag) without fetching `/api/packs`, `/api/shader`,
+ * or `/api/app-update`.
  */
 data class SyncState(
     val packsVersion: String?,
+    val shaderVersion: String?,
     val appVersionCode: Int?,
     val notBeforeMs: Long?,
 )
@@ -74,12 +76,15 @@ object SyncStateChecker {
         packsVersion: String?,
         appVersionCode: Int?,
         notBefore: Any?,
+        shaderVersion: String? = null,
     ): SyncState? {
         val cleanPacksVersion = packsVersion?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanShaderVersion = shaderVersion?.trim()?.takeIf { it.isNotEmpty() }
         val cleanVersionCode = appVersionCode?.takeIf { it > 0 }
-        if (cleanPacksVersion == null && cleanVersionCode == null) return null
+        if (cleanPacksVersion == null && cleanShaderVersion == null && cleanVersionCode == null) return null
         return SyncState(
             packsVersion = cleanPacksVersion,
+            shaderVersion = cleanShaderVersion,
             appVersionCode = cleanVersionCode,
             notBeforeMs = parseNotBeforeMillis(notBefore),
         )
@@ -90,6 +95,11 @@ object SyncStateChecker {
             val json = JSONObject(text)
             val packsVersion = if (json.has("packsVersion") && !json.isNull("packsVersion")) {
                 json.optString("packsVersion", "")
+            } else {
+                null
+            }
+            val shaderVersion = if (json.has("shaderVersion") && !json.isNull("shaderVersion")) {
+                json.optString("shaderVersion", "")
             } else {
                 null
             }
@@ -105,6 +115,7 @@ object SyncStateChecker {
             }
             evaluateSyncState(
                 packsVersion = packsVersion,
+                shaderVersion = shaderVersion,
                 appVersionCode = appVersionCode,
                 notBefore = notBefore,
             )

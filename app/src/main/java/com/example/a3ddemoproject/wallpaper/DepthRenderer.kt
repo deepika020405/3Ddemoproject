@@ -43,6 +43,16 @@ class DepthRenderer(context: Context) {
 
     private var supportsMipmaps = false
 
+    private var activeShaderVersion: String = ""
+    private var activeMetadata: ShaderMetadata = ShaderMetadata.bundled()
+
+    @Volatile
+    private var shaderReloadRequested = false
+
+    private data class UniformSlot(val location: Int, val type: Int)
+
+    private var activeUniforms: Map<String, UniformSlot> = emptyMap()
+
     private var loadedPackId: String? = null
 
     @Volatile
@@ -74,52 +84,15 @@ class DepthRenderer(context: Context) {
     private var uBg = -1
     private var uHasBg = -1
     private var uOffset = -1
-    private var uMovement = -1
-    private var uFocusDepth = -1
-    private var uDof = -1
-    private var uZoom = -1
     private var uUnlock = -1
     private var uCover = -1
     private var uFocus = -1
     private var uFit = -1
     private var uSubject = -1
     private var uTime = -1
-    private var uSheen = -1
-    private var uGlow = -1
-    private var uFog = -1
-    private var uRain = -1
-    private var uSurf = -1
-    private var uSparkle = -1
-    private var uLeaves = -1
-    private var uFireflies = -1
-    private var uStars = -1
-    private var uLight = -1
-    private var uRipple = -1
-    private var uDust = -1
-    private var uDrift = -1
-    private var uSpin = -1
-    private var uSpinArea = -1
-    private var uSpinAngle = -1
-    private var uFall = -1
-    private var uFallArea = -1
-    private var uFlicker = -1
-    private var uTraffic = -1
-    private var uFlare = -1
-    private var uFlareAt = -1
-    private var uGlass = -1
-    private var uGlassArea = -1
-    private var uWind = -1
-    private var uWindArea = -1
-    private var uPetals = -1
-    private var uSnow = -1
-    private var uSnowFront = -1
-    private var uFrost = -1
-    private var uFrostArea = -1
     private var uWipe = -1
     private var uFireworks = -1
     private var uBursts = -1
-    private var uClock = -1
-    private var uClockArea = -1
     private var uClockHands = -1
     private var uStress = -1
 
@@ -138,73 +111,40 @@ class DepthRenderer(context: Context) {
         pendingPackId = packId
     }
 
+    /** Request hot-reloading `parallax.frag` from [ShaderSyncManager]. Safe from any thread. */
+    fun requestShaderReload() {
+        shaderReloadRequested = true
+    }
+
+    /** Active shader metadata (used by render hosts to check `animatedKeys`). */
+    val shaderMetadata: ShaderMetadata
+        get() = activeMetadata
+
     /** True once a pack's textures are on the GPU and [draw] will show something. */
     val isReady: Boolean get() = loadedPackId != null && program != 0
 
-    /** Compiles the shader program. Textures come later, with the pack. */
+    /** Compiles the shader program (downloaded verified shader, last-good, or bundled). */
     fun setup() {
         supportsMipmaps = supportsEs3Mipmaps()
-        val fragmentSource = appContext.assets.open("shaders/parallax.frag")
-            .use { it.readBytes().decodeToString() }
-        program = buildProgram(VERTEX_SHADER, fragmentSource)
-
-        aPosition = GLES20.glGetAttribLocation(program, "aPosition")
-        uImage = GLES20.glGetUniformLocation(program, "uImage")
-        uDepth = GLES20.glGetUniformLocation(program, "uDepth")
-        uBlur = GLES20.glGetUniformLocation(program, "uBlur")
-        uBg = GLES20.glGetUniformLocation(program, "uBg")
-        uHasBg = GLES20.glGetUniformLocation(program, "uHasBg")
-        uOffset = GLES20.glGetUniformLocation(program, "uOffset")
-        uMovement = GLES20.glGetUniformLocation(program, "uMovement")
-        uFocusDepth = GLES20.glGetUniformLocation(program, "uFocusDepth")
-        uDof = GLES20.glGetUniformLocation(program, "uDof")
-        uZoom = GLES20.glGetUniformLocation(program, "uZoom")
-        uUnlock = GLES20.glGetUniformLocation(program, "uUnlock")
-        uCover = GLES20.glGetUniformLocation(program, "uCover")
-        uFocus = GLES20.glGetUniformLocation(program, "uFocus")
-        uFit = GLES20.glGetUniformLocation(program, "uFit")
-        uSubject = GLES20.glGetUniformLocation(program, "uSubject")
-        uTime = GLES20.glGetUniformLocation(program, "uTime")
-        uSheen = GLES20.glGetUniformLocation(program, "uSheen")
-        uGlow = GLES20.glGetUniformLocation(program, "uGlow")
-        uFog = GLES20.glGetUniformLocation(program, "uFog")
-        uRain = GLES20.glGetUniformLocation(program, "uRain")
-        uSurf = GLES20.glGetUniformLocation(program, "uSurf")
-        uSparkle = GLES20.glGetUniformLocation(program, "uSparkle")
-        uLeaves = GLES20.glGetUniformLocation(program, "uLeaves")
-        uFireflies = GLES20.glGetUniformLocation(program, "uFireflies")
-        uStars = GLES20.glGetUniformLocation(program, "uStars")
-        uLight = GLES20.glGetUniformLocation(program, "uLight")
-        uRipple = GLES20.glGetUniformLocation(program, "uRipple")
-        uDust = GLES20.glGetUniformLocation(program, "uDust")
-        uDrift = GLES20.glGetUniformLocation(program, "uDrift")
-        uSpin = GLES20.glGetUniformLocation(program, "uSpin")
-        uSpinArea = GLES20.glGetUniformLocation(program, "uSpinArea")
-        uSpinAngle = GLES20.glGetUniformLocation(program, "uSpinAngle")
-        uFall = GLES20.glGetUniformLocation(program, "uFall")
-        uFallArea = GLES20.glGetUniformLocation(program, "uFallArea")
-        uFlicker = GLES20.glGetUniformLocation(program, "uFlicker")
-        uTraffic = GLES20.glGetUniformLocation(program, "uTraffic")
-        uFlare = GLES20.glGetUniformLocation(program, "uFlare")
-        uFlareAt = GLES20.glGetUniformLocation(program, "uFlareAt")
-        uGlass = GLES20.glGetUniformLocation(program, "uGlass")
-        uGlassArea = GLES20.glGetUniformLocation(program, "uGlassArea")
-        uWind = GLES20.glGetUniformLocation(program, "uWind")
-        uWindArea = GLES20.glGetUniformLocation(program, "uWindArea")
-        uPetals = GLES20.glGetUniformLocation(program, "uPetals")
-        uSnow = GLES20.glGetUniformLocation(program, "uSnow")
-        uSnowFront = GLES20.glGetUniformLocation(program, "uSnowFront")
-        uFrost = GLES20.glGetUniformLocation(program, "uFrost")
-        uFrostArea = GLES20.glGetUniformLocation(program, "uFrostArea")
-        uWipe = GLES20.glGetUniformLocation(program, "uWipe")
-        uFireworks = GLES20.glGetUniformLocation(program, "uFireworks")
-        uBursts = GLES20.glGetUniformLocation(program, "uBursts").let { loc ->
-            if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uBursts[0]")
+        val candidate = ShaderSyncManager.loadActiveShader(appContext)
+        var chosen = candidate
+        var compiled = tryBuildProgram(candidate.source)
+        if (compiled == null && candidate.isDownloaded) {
+            Log.w(TAG, "downloaded shader ${candidate.version} failed to compile/link; falling back")
+            val fallback = ShaderSyncManager.loadFallbackShader(appContext, candidate.version)
+            chosen = fallback
+            compiled = tryBuildProgram(fallback.source)
+            if (compiled == null && fallback.isDownloaded) {
+                Log.w(TAG, "fallback shader ${fallback.version} failed to compile/link; using bundled")
+                ShaderSyncManager.markVersionBroken(appContext, fallback.version)
+                val bundled = ShaderSyncManager.loadBundledShader(appContext)
+                chosen = bundled
+                compiled = buildProgram(VERTEX_SHADER, bundled.source)
+            }
         }
-        uClock = GLES20.glGetUniformLocation(program, "uClock")
-        uClockArea = GLES20.glGetUniformLocation(program, "uClockArea")
-        uClockHands = GLES20.glGetUniformLocation(program, "uClockHands")
-        uStress = GLES20.glGetUniformLocation(program, "uStress")
+        val finalProgram = compiled ?: error("bundled shader failed to compile/link")
+        applyProgram(finalProgram, chosen)
+        ShaderSyncManager.markVersionWorking(appContext, chosen)
 
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDisable(GLES20.GL_BLEND)
@@ -219,6 +159,85 @@ class DepthRenderer(context: Context) {
         bgTexture = 0
         hasBg = false
         wipeTexture = createWipeTexture()
+    }
+
+    /**
+     * Checks if a newly downloaded shader should replace the current GL program.
+     * Safe to call every frame on the GL thread: does no I/O unless [requestShaderReload] was called
+     * or the target version changed. On compile/link error, marks the new version broken and keeps
+     * the currently running program intact.
+     */
+    fun applyPendingShader(): Boolean {
+        if (!shaderReloadRequested) return false
+        shaderReloadRequested = false
+        val wantedVersion = ShaderSyncManager.activeVersionToken(appContext)
+        if (wantedVersion == activeShaderVersion && program != 0) return false
+        val candidate = ShaderSyncManager.loadActiveShader(appContext)
+        val compiled = tryBuildProgram(candidate.source)
+        if (compiled == null) {
+            Log.w(TAG, "hot-reloaded shader ${candidate.version} failed to compile/link; keeping $activeShaderVersion")
+            if (candidate.isDownloaded) {
+                ShaderSyncManager.markVersionBroken(appContext, candidate.version)
+            }
+            return false
+        }
+        val oldProgram = program
+        applyProgram(compiled, candidate)
+        if (oldProgram != 0) GLES20.glDeleteProgram(oldProgram)
+        ShaderSyncManager.markVersionWorking(appContext, candidate)
+        return true
+    }
+
+    private fun applyProgram(handle: Int, shader: ShaderSyncManager.ActiveShader) {
+        program = handle
+        activeShaderVersion = shader.version
+        activeMetadata = shader.metadata
+        aPosition = GLES20.glGetAttribLocation(program, "aPosition")
+        uImage = GLES20.glGetUniformLocation(program, "uImage")
+        uDepth = GLES20.glGetUniformLocation(program, "uDepth")
+        uBlur = GLES20.glGetUniformLocation(program, "uBlur")
+        uBg = GLES20.glGetUniformLocation(program, "uBg")
+        uHasBg = GLES20.glGetUniformLocation(program, "uHasBg")
+        uOffset = GLES20.glGetUniformLocation(program, "uOffset")
+        uUnlock = GLES20.glGetUniformLocation(program, "uUnlock")
+        uCover = GLES20.glGetUniformLocation(program, "uCover")
+        uFocus = GLES20.glGetUniformLocation(program, "uFocus")
+        uFit = GLES20.glGetUniformLocation(program, "uFit")
+        uSubject = GLES20.glGetUniformLocation(program, "uSubject")
+        uTime = GLES20.glGetUniformLocation(program, "uTime")
+        uWipe = GLES20.glGetUniformLocation(program, "uWipe")
+        uFireworks = GLES20.glGetUniformLocation(program, "uFireworks")
+        uBursts = GLES20.glGetUniformLocation(program, "uBursts").let { loc ->
+            if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uBursts[0]")
+        }
+        uClockHands = GLES20.glGetUniformLocation(program, "uClockHands")
+        uStress = GLES20.glGetUniformLocation(program, "uStress")
+        activeUniforms = discoverUniforms(program)
+    }
+
+    private fun discoverUniforms(handle: Int): Map<String, UniformSlot> {
+        val countArr = IntArray(1)
+        GLES20.glGetProgramiv(handle, GLES20.GL_ACTIVE_UNIFORMS, countArr, 0)
+        val count = countArr[0].coerceAtLeast(0)
+        val map = HashMap<String, UniformSlot>(count)
+        val maxLenArr = IntArray(1)
+        GLES20.glGetProgramiv(handle, GLES20.GL_ACTIVE_UNIFORM_MAX_LENGTH, maxLenArr, 0)
+        val maxLen = maxLenArr[0].coerceAtLeast(64)
+        val nameBuf = ByteArray(maxLen)
+        val lenArr = IntArray(1)
+        val sizeArr = IntArray(1)
+        val typeArr = IntArray(1)
+        for (i in 0 until count) {
+            GLES20.glGetActiveUniform(handle, i, maxLen, lenArr, 0, sizeArr, 0, typeArr, 0, nameBuf, 0)
+            val rawName = String(nameBuf, 0, lenArr[0], Charsets.UTF_8)
+            val name = rawName.substringBefore('[')
+            if (name in ShaderUniformMath.RESERVED_UNIFORMS) continue
+            val loc = GLES20.glGetUniformLocation(handle, name)
+            if (loc >= 0) {
+                map[name] = UniformSlot(location = loc, type = typeArr[0])
+            }
+        }
+        return map
     }
 
     /**
@@ -393,68 +412,82 @@ class DepthRenderer(context: Context) {
         GLES20.glUniform1i(uWipe, 4)
 
         val subject = config.subjectUniform
-        val spinArea = config.spinArea.toSpinUvArray()
-        val fallArea = config.fallArea.toUvArray()
-        val glassArea = config.glassArea.toUvArray()
-        val windArea = config.windArea.toUvArray()
-        val frostArea = config.frostArea.toUvArray()
-        val clockArea = config.clockArea.toSpinUvArray()
         GLES20.glUniform2f(uOffset, offsetX, offsetY)
-        GLES20.glUniform1f(uMovement, config.movement)
-        GLES20.glUniform1f(uFocusDepth, config.focusDepth)
-        GLES20.glUniform1f(uDof, config.dof)
-        GLES20.glUniform1f(uZoom, config.zoom)
         GLES20.glUniform1f(uUnlock, unlock)
         GLES20.glUniform2f(uCover, coverX, coverY)
         GLES20.glUniform2f(uFocus, config.focusUniformX, config.focusUniformY)
         GLES20.glUniform1f(uFit, config.fitUniform)
         GLES20.glUniform4f(uSubject, subject[0], subject[1], subject[2], subject[3])
         GLES20.glUniform1f(uTime, timeSec)
-        GLES20.glUniform1f(uSheen, config.sheen)
-        GLES20.glUniform1f(uGlow, config.glow)
-        GLES20.glUniform1f(uFog, config.fog)
-        GLES20.glUniform1f(uRain, config.rain)
-        GLES20.glUniform1f(uSurf, config.surf)
-        GLES20.glUniform1f(uSparkle, config.sparkle)
-        GLES20.glUniform1f(uLeaves, config.leaves)
-        GLES20.glUniform1f(uFireflies, config.fireflies)
-        GLES20.glUniform1f(uStars, config.stars)
-        GLES20.glUniform1f(uLight, config.light)
-        GLES20.glUniform1f(uRipple, config.ripple)
-        GLES20.glUniform1f(uDust, config.dust)
-        GLES20.glUniform1f(uDrift, config.drift)
-        GLES20.glUniform1f(uSpin, config.spin)
-        GLES20.glUniform4f(uSpinArea, spinArea[0], spinArea[1], spinArea[2], spinArea[3])
-        GLES20.glUniform1f(uSpinAngle, config.spinAngleUniform)
-        GLES20.glUniform1f(uFall, config.fall)
-        GLES20.glUniform4f(uFallArea, fallArea[0], fallArea[1], fallArea[2], fallArea[3])
-        GLES20.glUniform1f(uFlicker, config.flicker)
-        GLES20.glUniform1f(uTraffic, config.traffic)
-        GLES20.glUniform1f(uFlare, config.flare)
-        GLES20.glUniform2f(uFlareAt, config.flareAtUniformX, config.flareAtUniformY)
-        GLES20.glUniform1f(uGlass, config.glass)
-        GLES20.glUniform4f(uGlassArea, glassArea[0], glassArea[1], glassArea[2], glassArea[3])
-        GLES20.glUniform1f(uWind, config.wind)
-        GLES20.glUniform4f(uWindArea, windArea[0], windArea[1], windArea[2], windArea[3])
-        GLES20.glUniform1f(uPetals, config.petals)
-        GLES20.glUniform1f(uSnow, config.snow)
-        GLES20.glUniform1f(uSnowFront, config.snowFront)
-        GLES20.glUniform1f(uFrost, config.frost)
-        GLES20.glUniform4f(uFrostArea, frostArea[0], frostArea[1], frostArea[2], frostArea[3])
+        // Always set uFireworks from fireworksNow(config, localTime) so the midnight show plays.
         GLES20.glUniform1f(uFireworks, fireworksStrength)
         if (uBursts >= 0) {
             GLES20.glUniform4fv(uBursts, TouchEffects.MAX_BURSTS, bursts, 0)
         }
-        GLES20.glUniform1f(uClock, config.clock)
-        GLES20.glUniform4f(uClockArea, clockArea[0], clockArea[1], clockArea[2], clockArea[3])
         GLES20.glUniform3f(uClockHands, clockHands[0], clockHands[1], clockHands[2])
-        // Preview-only debug view in the web app; always off here (ANDROID_HANDOFF.md section 4).
+        // Preview-only debug view in the web app; always off here (CLAUDE.md section 4).
         GLES20.glUniform1f(uStress, 0f)
+
+        bindDynamicUniforms(config, activeMetadata)
 
         GLES20.glEnableVertexAttribArray(aPosition)
         GLES20.glVertexAttribPointer(aPosition, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(aPosition)
+    }
+
+    private fun bindDynamicUniforms(config: WallpaperConfig, metadata: ShaderMetadata) {
+        val keys = config.dynamicUniformKeys() + metadata.defaults.keys
+        for (key in keys) {
+            if (key in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS) continue
+            val uniformName = ShaderUniformMath.uniformNameForKey(key)
+            val slot = activeUniforms[uniformName] ?: continue
+            when {
+                key in metadata.areaBoundsKeys -> {
+                    val arr = config.arrayValue(key) ?: continue
+                    if (arr.size == 4 && slot.type == GLES20.GL_FLOAT_VEC4) {
+                        val uv = ShaderUniformMath.areaBoundsToUv(arr)
+                        GLES20.glUniform4f(slot.location, uv[0], uv[1], uv[2], uv[3])
+                    }
+                }
+                key in metadata.areaCenterKeys -> {
+                    val arr = config.arrayValue(key) ?: continue
+                    if (arr.size == 4 && slot.type == GLES20.GL_FLOAT_VEC4) {
+                        val uv = ShaderUniformMath.areaCenterToUv(arr)
+                        GLES20.glUniform4f(slot.location, uv[0], uv[1], uv[2], uv[3])
+                    }
+                }
+                key in metadata.pointKeys -> {
+                    val arr = config.arrayValue(key) ?: continue
+                    if (arr.size == 2 && slot.type == GLES20.GL_FLOAT_VEC2) {
+                        val uv = ShaderUniformMath.pointToUv(arr)
+                        GLES20.glUniform2f(slot.location, uv[0], uv[1])
+                    }
+                }
+                key in metadata.angleDegKeys -> {
+                    val deg = config.numericValue(key) ?: metadata.defaults[key] ?: 0f
+                    if (slot.type == GLES20.GL_FLOAT) {
+                        GLES20.glUniform1f(slot.location, ShaderUniformMath.angleDegToRad(deg))
+                    }
+                }
+                slot.type == GLES20.GL_FLOAT -> {
+                    val v = config.numericValue(key) ?: metadata.defaults[key] ?: 0f
+                    GLES20.glUniform1f(slot.location, v)
+                }
+                slot.type == GLES20.GL_FLOAT_VEC2 -> {
+                    val arr = config.arrayValue(key) ?: continue
+                    if (arr.size == 2) GLES20.glUniform2f(slot.location, arr[0], arr[1])
+                }
+                slot.type == GLES20.GL_FLOAT_VEC3 -> {
+                    val arr = config.arrayValue(key) ?: continue
+                    if (arr.size == 3) GLES20.glUniform3f(slot.location, arr[0], arr[1], arr[2])
+                }
+                slot.type == GLES20.GL_FLOAT_VEC4 -> {
+                    val arr = config.arrayValue(key) ?: continue
+                    if (arr.size == 4) GLES20.glUniform4f(slot.location, arr[0], arr[1], arr[2], arr[3])
+                }
+            }
+        }
     }
 
     fun release() {
@@ -593,9 +626,21 @@ class DepthRenderer(context: Context) {
         return current
     }
 
+    private fun tryBuildProgram(fragmentSource: String): Int? = try {
+        buildProgram(VERTEX_SHADER, fragmentSource)
+    } catch (e: Exception) {
+        Log.e(TAG, "shader build failed", e)
+        null
+    }
+
     private fun buildProgram(vertexSource: String, fragmentSource: String): Int {
         val vertex = compile(GLES20.GL_VERTEX_SHADER, vertexSource)
-        val fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
+        val fragment = try {
+            compile(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
+        } catch (e: Exception) {
+            GLES20.glDeleteShader(vertex)
+            throw e
+        }
         val handle = GLES20.glCreateProgram()
         GLES20.glAttachShader(handle, vertex)
         GLES20.glAttachShader(handle, fragment)
@@ -606,6 +651,8 @@ class DepthRenderer(context: Context) {
         if (status[0] == 0) {
             val log = GLES20.glGetProgramInfoLog(handle)
             GLES20.glDeleteProgram(handle)
+            GLES20.glDeleteShader(vertex)
+            GLES20.glDeleteShader(fragment)
             error("program link failed: $log")
         }
         // The program keeps its own copies once linked.

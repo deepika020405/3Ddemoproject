@@ -5,6 +5,7 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import com.example.a3ddemoproject.BuildConfig
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -21,8 +22,14 @@ data class WallpaperPack(
     val hasBg: Boolean = false,
     val hasLoop: Boolean = false,
     val updatedAt: String = "",
+    val minAppVersionCode: Int? = null,
+    val isCustomUnlocked: Boolean = false,
 ) {
     val aspect: Float get() = if (height > 0) width.toFloat() / height.toFloat() else 9f / 16f
+
+    /** True when this app version supports the pack's required native features. */
+    fun isCompatibleWith(appVersionCode: Int): Boolean =
+        minAppVersionCode == null || appVersionCode >= minAppVersionCode
 }
 
 /** A folder of wallpaper packs sharing the same [id] category. */
@@ -81,7 +88,9 @@ object WallpaperPacks {
                 val manifest = PackSyncManager.readManifest(context.applicationContext)
                 if (manifest != null && manifest.packs.isNotEmpty()) {
                     cachedManifestById = manifest.packs.associateBy { it.id }
-                    manifest.packs.map { it.toWallpaperPack() }
+                    manifest.packs
+                        .map { it.toWallpaperPack() }
+                        .filter { it.isCompatibleWith(BuildConfig.VERSION_CODE) }
                 } else {
                     cachedManifestById = null
                     all(context.applicationContext.assets)
@@ -177,15 +186,34 @@ object WallpaperPacks {
             if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
         }
 
-    /** Groups packs into category folders while preserving the pack index order. */
-    fun groupedByCategory(packs: List<WallpaperPack>): List<WallpaperCategory> =
-        packs.groupBy { it.category }.map { (categoryId, items) ->
-            WallpaperCategory(
+    const val MY_WALLPAPERS_CATEGORY_ID = "my_wallpapers"
+    const val MY_WALLPAPERS_CATEGORY_TITLE = "My wallpapers"
+
+    /**
+     * Groups packs into category folders while preserving pack order.
+     * Unlocked custom wallpapers (`source == "code"`) appear first in their own
+     * **My wallpapers** folder, omitted when empty (CLAUDE.md section 12).
+     */
+    fun groupedByCategory(packs: List<WallpaperPack>): List<WallpaperCategory> {
+        val custom = packs.filter { it.isCustomUnlocked }
+        val publicPacks = packs.filter { !it.isCustomUnlocked }
+        val result = mutableListOf<WallpaperCategory>()
+        if (custom.isNotEmpty()) {
+            result += WallpaperCategory(
+                id = MY_WALLPAPERS_CATEGORY_ID,
+                title = MY_WALLPAPERS_CATEGORY_TITLE,
+                packs = custom,
+            )
+        }
+        publicPacks.groupBy { it.category }.forEach { (categoryId, items) ->
+            result += WallpaperCategory(
                 id = categoryId,
                 title = categoryTitle(categoryId),
                 packs = items,
             )
         }
+        return result
+    }
 
     private fun read(assets: AssetManager): List<WallpaperPack> = try {
         val text = assets.open(INDEX).use { it.readBytes().decodeToString() }

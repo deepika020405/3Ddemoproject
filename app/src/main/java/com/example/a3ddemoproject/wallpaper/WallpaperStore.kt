@@ -37,6 +37,11 @@ class WallpaperStore(context: Context) {
         prefs.edit().putString(KEY_ACTIVE_PACK_REVISION, revision).apply()
     }
 
+    /** Notifies the running wallpaper service when `/api/shader` delivers a new shader. */
+    fun recordShaderRevision(revision: String) {
+        prefs.edit().putString(KEY_SHADER_REVISION, revision).apply()
+    }
+
     fun hasOverride(packId: String): Boolean = prefs.contains(overrideKey(packId))
 
     fun saveOverride(packId: String, config: WallpaperConfig) {
@@ -61,12 +66,14 @@ class WallpaperStore(context: Context) {
         private const val NAME = "depth_wallpaper"
         const val KEY_SELECTED = "selected_pack"
         const val KEY_ACTIVE_PACK_REVISION = "active_pack_revision"
+        const val KEY_SHADER_REVISION = "shader_revision"
         private const val KEY_OVERRIDE_PREFIX = "config_"
 
         /** True for any key the wallpaper service should reload on. */
         fun affectsWallpaper(key: String?): Boolean =
             key == KEY_SELECTED ||
                 key == KEY_ACTIVE_PACK_REVISION ||
+                key == KEY_SHADER_REVISION ||
                 (key?.startsWith(KEY_OVERRIDE_PREFIX) == true)
     }
 }

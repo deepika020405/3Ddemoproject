@@ -78,6 +78,10 @@ data class WallpaperConfig(
     val smartFit: Boolean = true,
     /** What smart fit keeps on screen. */
     val subject: Subject = Subject(),
+    /** Extra numeric keys from `config.json` not yet hardcoded (bound dynamically for OTA shaders). */
+    val extraFloats: Map<String, Float> = emptyMap(),
+    /** Extra numeric array keys (vec2/vec4) from `config.json` not yet hardcoded. */
+    val extraArrays: Map<String, FloatArray> = emptyMap(),
 ) {
     /** `subject` from config.json: `[x0, y0, x1, y1]`, 0..1 from the top-left. */
     data class Subject(
@@ -133,6 +137,75 @@ data class WallpaperConfig(
             leaves > 0f || fireflies > 0f || stars > 0f || ripple > 0f || dust > 0f ||
             drift > 0f || spin > 0f || fall > 0f || flicker > 0f || traffic > 0f ||
             glass > 0f || wind > 0f || petals > 0f || snow > 0f || fireworks > 0f
+
+    /** Animation check driven by `/api/shader`'s `animatedKeys` (covers future OTA effects too). */
+    fun hasAnimatedEffect(animatedKeys: Set<String>): Boolean {
+        if (hasAnimatedEffect) return true
+        for (key in animatedKeys) {
+            val v = numericValue(key) ?: continue
+            if (v > 0f) return true
+        }
+        return false
+    }
+
+    /** Looks up a numeric config value by JSON key (known typed field or dynamic extra). */
+    fun numericValue(key: String): Float? = when (key) {
+        "movement" -> movement
+        "zoom" -> zoom
+        "smoothing" -> smoothing
+        "spring" -> spring
+        "vertical" -> vertical
+        "sensitivity" -> sensitivity
+        "focusDepth" -> focusDepth
+        "dof" -> dof
+        "sheen" -> sheen
+        "glow" -> glow
+        "fog" -> fog
+        "rain" -> rain
+        "surf" -> surf
+        "sparkle" -> sparkle
+        "leaves" -> leaves
+        "fireflies" -> fireflies
+        "stars" -> stars
+        "light" -> light
+        "ripple" -> ripple
+        "dust" -> dust
+        "drift" -> drift
+        "spin" -> spin
+        "spinAngle" -> spinAngle
+        "fall" -> fall
+        "flicker" -> flicker
+        "traffic" -> traffic
+        "flare" -> flare
+        "glass" -> glass
+        "wind" -> wind
+        "petals" -> petals
+        "snow" -> snow
+        "snowFront" -> snowFront
+        "frost" -> frost
+        "fireworks" -> fireworks
+        "midnight" -> midnight
+        "clock" -> clock
+        "unlockZoom" -> unlockZoom
+        "focusX" -> focusX
+        "focusY" -> focusY
+        else -> extraFloats[key]
+    }
+
+    /** Looks up a vec2/vec4 config value by JSON key (known typed field or dynamic extra). */
+    fun arrayValue(key: String): FloatArray? = when (key) {
+        "spinArea" -> floatArrayOf(spinArea.x0, spinArea.y0, spinArea.x1, spinArea.y1)
+        "fallArea" -> floatArrayOf(fallArea.x0, fallArea.y0, fallArea.x1, fallArea.y1)
+        "glassArea" -> floatArrayOf(glassArea.x0, glassArea.y0, glassArea.x1, glassArea.y1)
+        "windArea" -> floatArrayOf(windArea.x0, windArea.y0, windArea.x1, windArea.y1)
+        "frostArea" -> floatArrayOf(frostArea.x0, frostArea.y0, frostArea.x1, frostArea.y1)
+        "clockArea" -> floatArrayOf(clockArea.x0, clockArea.y0, clockArea.x1, clockArea.y1)
+        "flareAt" -> floatArrayOf(flareAt.x, flareAt.y)
+        else -> extraArrays[key]
+    }
+
+    /** All config keys that can map dynamically to shader uniforms (`u<Key>`). */
+    fun dynamicUniformKeys(): Set<String> = KNOWN_UNIFORM_KEYS + extraFloats.keys + extraArrays.keys
 
     /** True when the wallpaper accepts touch input (wiping frost or launching fireworks). */
     val hasInteractiveTouch: Boolean
@@ -234,6 +307,15 @@ data class WallpaperConfig(
                 put(subject.y1.round())
             },
         )
+        extraFloats.forEach { (k, v) -> put(k, v.round()) }
+        extraArrays.forEach { (k, arr) ->
+            put(
+                k,
+                JSONArray().apply {
+                    arr.forEach { put(it.round()) }
+                },
+            )
+        }
     }
 
     fun toPrettyJson(): String = toJson().toString(2)
@@ -361,7 +443,61 @@ data class WallpaperConfig(
                     )
                 }
                 ?: base.subject,
+            extraFloats = mergeExtraFloats(json, base.extraFloats),
+            extraArrays = mergeExtraArrays(json, base.extraArrays),
         )
+
+        private val KNOWN_UNIFORM_KEYS = setOf(
+            "movement", "zoom", "focusDepth", "dof",
+            "sheen", "glow", "fog", "rain", "surf", "sparkle", "leaves", "fireflies", "stars",
+            "light", "ripple", "dust", "drift", "spin", "spinArea", "spinAngle",
+            "fall", "fallArea", "flicker", "traffic", "flare", "flareAt",
+            "glass", "glassArea", "wind", "windArea", "petals",
+            "snow", "snowFront", "frost", "frostArea", "clock", "clockArea",
+        )
+
+        private val KNOWN_ALL_KEYS = KNOWN_UNIFORM_KEYS + setOf(
+            "smoothing", "spring", "autoSway", "vertical", "sensitivity",
+            "fireworks", "midnight", "unlockZoom", "focusX", "focusY", "fit", "subject",
+        )
+
+        private fun mergeExtraFloats(json: JSONObject, base: Map<String, Float>): Map<String, Float> {
+            val out = if (base.isEmpty()) mutableMapOf() else base.toMutableMap()
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key in KNOWN_ALL_KEYS) continue
+                val value = json.opt(key)
+                if (value is Number) {
+                    val f = value.toDouble().toFloat()
+                    if (f.isFinite()) out[key] = f
+                }
+            }
+            return if (out.isEmpty()) emptyMap() else out
+        }
+
+        private fun mergeExtraArrays(json: JSONObject, base: Map<String, FloatArray>): Map<String, FloatArray> {
+            val out = if (base.isEmpty()) mutableMapOf() else base.toMutableMap()
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key in KNOWN_ALL_KEYS) continue
+                val arr = json.optJSONArray(key) ?: continue
+                if (arr.length() !in 2..4) continue
+                val floats = FloatArray(arr.length())
+                var valid = true
+                for (i in 0 until arr.length()) {
+                    val v = arr.optDouble(i, Double.NaN)
+                    if (v.isNaN() || v.isInfinite()) {
+                        valid = false
+                        break
+                    }
+                    floats[i] = v.toFloat()
+                }
+                if (valid) out[key] = floats
+            }
+            return if (out.isEmpty()) emptyMap() else out
+        }
 
         private fun JSONObject.float(name: String, fallback: Float) =
             optDouble(name, fallback.toDouble()).toFloat()

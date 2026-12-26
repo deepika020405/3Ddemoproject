@@ -80,6 +80,7 @@ import com.example.a3ddemoproject.ui.GalleryScreen
 import com.example.a3ddemoproject.ui.PollsScreen
 import com.example.a3ddemoproject.ui.PreviewScreen
 import com.example.a3ddemoproject.ui.ProfileScreen
+import com.example.a3ddemoproject.ui.RedeemCodeScreen
 import com.example.a3ddemoproject.ui.theme._3DdemoprojectTheme
 import com.example.a3ddemoproject.update.ApkUpdateInstaller
 import com.example.a3ddemoproject.update.AppUpdateChecker
@@ -91,6 +92,7 @@ import java.io.File
 import kotlinx.coroutines.delay
 import com.example.a3ddemoproject.wallpaper.DepthWallpaperService
 import com.example.a3ddemoproject.wallpaper.PackSyncManager
+import com.example.a3ddemoproject.wallpaper.ShaderSyncManager
 import com.example.a3ddemoproject.wallpaper.WallpaperClearHelper
 import com.example.a3ddemoproject.wallpaper.WallpaperConfig
 import com.example.a3ddemoproject.wallpaper.WallpaperPack
@@ -184,6 +186,7 @@ private fun DepthWallpaperApp(
     var lastFeedbackSentAtMs by rememberSaveable { mutableLongStateOf(0L) }
     var showCustomRequestSheet by rememberSaveable { mutableStateOf(false) }
     var showPollsScreen by rememberSaveable { mutableStateOf(false) }
+    var showRedeemCodeScreen by rememberSaveable { mutableStateOf(false) }
     var reactionSnapshot by remember(session?.userId) { mutableStateOf(ReactionSnapshot()) }
     var reactionCountsInFlight by remember(session?.userId) { mutableStateOf(false) }
     var inFlightReactionPacks by remember(session?.userId) { mutableStateOf(emptySet<String>()) }
@@ -294,14 +297,27 @@ private fun DepthWallpaperApp(
 
     // Foreground check throttled to once every 30 min; uses /api/sync-state first when available.
     LaunchedEffect(Unit) {
-        if (!UpdateCheckWorker.shouldRunForegroundCheck(context)) return@LaunchedEffect
+        val savedAppVersion = UpdateCheckWorker.savedAppVersionCode(context)
+        val appUpgraded = savedAppVersion in 1 until BuildConfig.VERSION_CODE
+        if (appUpgraded) {
+            // Re-evaluate minAppVersionCode pack visibility immediately after an app update.
+            val refreshed = withContext(Dispatchers.IO) {
+                WallpaperPacks.invalidateCache()
+                WallpaperPacks.all(context)
+            }
+            packs = refreshed
+        }
+        if (!appUpgraded && !UpdateCheckWorker.shouldRunForegroundCheck(context)) return@LaunchedEffect
 
-        val savedEtag = UpdateCheckWorker.savedSyncStateEtag(context)
+        val savedEtag = if (appUpgraded) null else UpdateCheckWorker.savedSyncStateEtag(context)
         val savedPacksVersion = UpdateCheckWorker.savedPacksVersion(context)
+        val savedShaderVersion = UpdateCheckWorker.savedShaderVersion(context)
         var shouldCheckPacks = true
+        var shouldCheckShader = true
         var shouldCheckUpdate = true
         var etagToSave: String? = null
         var packsVersionToSave: String? = null
+        var shaderVersionToSave: String? = null
 
         when (val stateResult = SyncStateChecker.fetch(etag = savedEtag)) {
             is SyncStateResult.NotConfigured -> {
@@ -309,14 +325,21 @@ private fun DepthWallpaperApp(
                 return@LaunchedEffect
             }
             is SyncStateResult.NotModified -> {
-                UpdateCheckWorker.markForegroundCheckCompleted(context)
-                return@LaunchedEffect
+                if (!appUpgraded) {
+                    UpdateCheckWorker.markForegroundCheckCompleted(context)
+                    return@LaunchedEffect
+                }
+                shouldCheckShader = true
+                shouldCheckPacks = true
+                shouldCheckUpdate = false
             }
             is SyncStateResult.Updated -> {
                 val state = stateResult.state
                 etagToSave = stateResult.etag
                 packsVersionToSave = state.packsVersion
-                shouldCheckPacks = state.packsVersion == null || state.packsVersion != savedPacksVersion
+                shaderVersionToSave = state.shaderVersion
+                shouldCheckPacks = appUpgraded || state.packsVersion == null || state.packsVersion != savedPacksVersion
+                shouldCheckShader = appUpgraded || (state.shaderVersion != null && state.shaderVersion != savedShaderVersion)
                 shouldCheckUpdate = state.appVersionCode != null &&
                     state.appVersionCode > BuildConfig.VERSION_CODE
             }
@@ -330,7 +353,7 @@ private fun DepthWallpaperApp(
                 val syncResult = PackSyncManager.sync(context)
                 val packsOk = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
                     syncResult.status != PackSyncManager.SyncStatus.PARTIAL_FAILURE
-                if (syncResult.changed) {
+                if (syncResult.changed || appUpgraded) {
                     val refreshed = withContext(Dispatchers.IO) {
                         WallpaperPacks.invalidateCache()
                         WallpaperPacks.all(context)
@@ -342,6 +365,21 @@ private fun DepthWallpaperApp(
                         context = context,
                         etag = etagToSave,
                         packsVersion = packsVersionToSave,
+                    )
+                }
+            }
+        }
+        if (shouldCheckShader) {
+            launch {
+                val shaderResult = ShaderSyncManager.sync(context)
+                val shaderOk = shaderResult.status != ShaderSyncManager.SyncStatus.ERROR &&
+                    shaderResult.status != ShaderSyncManager.SyncStatus.HASH_MISMATCH
+                if (shaderOk) {
+                    UpdateCheckWorker.saveSyncStateSnapshot(
+                        context = context,
+                        etag = etagToSave,
+                        packsVersion = null,
+                        shaderVersion = shaderVersionToSave,
                     )
                 }
             }
@@ -358,7 +396,7 @@ private fun DepthWallpaperApp(
                 }
             }
         }
-        if (!shouldCheckPacks && !shouldCheckUpdate && etagToSave != null) {
+        if (!shouldCheckPacks && !shouldCheckShader && !shouldCheckUpdate && etagToSave != null) {
             UpdateCheckWorker.saveSyncStateSnapshot(
                 context = context,
                 etag = etagToSave,
@@ -525,6 +563,7 @@ private fun DepthWallpaperApp(
         val toSignOut = currentSession
         activeTabName = MainTab.WALLPAPERS.name
         showPollsScreen = false
+        showRedeemCodeScreen = false
         authStore.clearSession()
         session = null
         scope.launch(Dispatchers.IO) {
@@ -534,6 +573,27 @@ private fun DepthWallpaperApp(
     }
 
     val pack = packs.firstOrNull { it.id == openPackId }
+    if (showRedeemCodeScreen && pack == null) {
+        BackHandler { showRedeemCodeScreen = false }
+        RedeemCodeScreen(
+            onBack = { showRedeemCodeScreen = false },
+            onUnlocked = { unlockedPack ->
+                showRedeemCodeScreen = false
+                scope.launch {
+                    val refreshed = withContext(Dispatchers.IO) {
+                        WallpaperPacks.invalidateCache()
+                        WallpaperPacks.all(context)
+                    }
+                    packs = refreshed
+                    openCategoryId = WallpaperPacks.MY_WALLPAPERS_CATEGORY_ID
+                    openPackId = unlockedPack.id
+                    toast(context, "Wallpaper unlocked!")
+                }
+            },
+        )
+        updateDialog()
+        return
+    }
     if (showPollsScreen && pack == null) {
         BackHandler { showPollsScreen = false }
         PollsScreen(
@@ -646,6 +706,7 @@ private fun DepthWallpaperApp(
                     onCloseCategory = { openCategoryId = null },
                     onOpenPack = { openPackId = it.id },
                     onOpenPolls = { showPollsScreen = true },
+                    onOpenRedeemCode = { showRedeemCodeScreen = true },
                     modifier = Modifier.padding(innerPadding),
                 )
             }

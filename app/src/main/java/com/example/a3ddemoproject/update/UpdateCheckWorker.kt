@@ -26,15 +26,18 @@ import com.example.a3ddemoproject.BuildConfig
 import com.example.a3ddemoproject.MainActivity
 import com.example.a3ddemoproject.R
 import com.example.a3ddemoproject.wallpaper.PackSyncManager
+import com.example.a3ddemoproject.wallpaper.ShaderSyncManager
+import com.example.a3ddemoproject.wallpaper.UnlockCodeManager
 import java.util.concurrent.TimeUnit
 
 /**
- * Periodically checks for published wallpaper packs and newer APK releases.
+ * Periodically checks for published wallpaper packs, shader updates, custom unlocked packs,
+ * and newer APK releases.
  *
- * - Runs every 12 hours with a 3-hour flex window, connected network constraint, and exponential backoff.
+ * - Runs every 3 hours (no flex window), connected network constraint, and exponential backoff.
  * - First checks lightweight `<SUPPORT_WEBSITE_URL>/api/sync-state` (ETag / 304) and only fetches
- *   `/api/packs` or `/api/app-update` when something changed. Falls back cleanly if `/api/sync-state`
- *   is not yet deployed.
+ *   `/api/packs`, `/api/shader`, or `/api/app-update` when something changed. Falls back cleanly
+ *   if `/api/sync-state` is not yet deployed.
  * - Respects `notBefore` grace windows for update notifications and schedules a deferred OneTimeWork
  *   when `now < notBefore`.
  * - Uses separate notification channels (`wallpaper_updates` and `app_updates`) tapping into [MainActivity].
@@ -50,33 +53,44 @@ class UpdateCheckWorker(
         val nowMs = System.currentTimeMillis()
         val savedEtag = prefs.getString(KEY_SYNC_STATE_ETAG, null)
         val savedPacksVersion = prefs.getString(KEY_LAST_PACKS_VERSION, null)
+        val savedShaderVersion = prefs.getString(KEY_LAST_SHADER_VERSION, null)
+        val savedAppVersionCode = prefs.getInt(KEY_LAST_APP_VERSION_CODE, -1)
+        val appUpgraded = savedAppVersionCode in 1 until BuildConfig.VERSION_CODE
         val pendingNotBeforeMs = prefs.getLong(KEY_PENDING_UPDATE_NOT_BEFORE, -1L)
             .takeIf { it > 0L }
 
+        // Always refresh saved unlock-code wallpapers on the periodic worker (CLAUDE.md section 12).
+        UnlockCodeManager.refreshUnlockedPacks(applicationContext)
+
         val shouldCheckPacks: Boolean
+        val shouldCheckShader: Boolean
         val shouldCheckUpdate: Boolean
         var syncStateEtagToSave: String? = null
         var packsVersionToSave: String? = null
+        var shaderVersionToSave: String? = null
         var fallbackNotBeforeMs: Long? = null
 
-        when (val stateResult = SyncStateChecker.fetch(etag = savedEtag)) {
+        when (val stateResult = SyncStateChecker.fetch(etag = if (appUpgraded) null else savedEtag)) {
             is SyncStateResult.NotConfigured -> return Result.success()
             is SyncStateResult.NotModified -> {
                 val pendingDue = pendingNotBeforeMs != null &&
                     SyncStateChecker.isPastNotBefore(pendingNotBeforeMs, nowMs)
-                if (!pendingDue) {
+                if (!pendingDue && !appUpgraded) {
                     return Result.success()
                 }
-                shouldCheckPacks = false
-                shouldCheckUpdate = true
+                shouldCheckPacks = appUpgraded
+                shouldCheckShader = appUpgraded
+                shouldCheckUpdate = pendingDue
                 syncStateEtagToSave = stateResult.etag
             }
             is SyncStateResult.Updated -> {
                 val state = stateResult.state
                 syncStateEtagToSave = stateResult.etag
                 packsVersionToSave = state.packsVersion
+                shaderVersionToSave = state.shaderVersion
                 fallbackNotBeforeMs = state.notBeforeMs
-                shouldCheckPacks = state.packsVersion == null || state.packsVersion != savedPacksVersion
+                shouldCheckPacks = appUpgraded || state.packsVersion == null || state.packsVersion != savedPacksVersion
+                shouldCheckShader = appUpgraded || (state.shaderVersion != null && state.shaderVersion != savedShaderVersion)
                 val remoteNewer = state.appVersionCode != null && state.appVersionCode > BuildConfig.VERSION_CODE
                 val pendingDue = pendingNotBeforeMs != null &&
                     SyncStateChecker.isPastNotBefore(pendingNotBeforeMs, nowMs)
@@ -85,7 +99,18 @@ class UpdateCheckWorker(
             is SyncStateResult.Unavailable -> {
                 // Fallback when /api/sync-state isn't deployed yet or is temporarily unreachable.
                 shouldCheckPacks = true
+                shouldCheckShader = true
                 shouldCheckUpdate = true
+            }
+        }
+
+        var shaderSucceeded = true
+        if (shouldCheckShader) {
+            val shaderResult = ShaderSyncManager.sync(applicationContext)
+            shaderSucceeded = shaderResult.status != ShaderSyncManager.SyncStatus.ERROR &&
+                shaderResult.status != ShaderSyncManager.SyncStatus.HASH_MISMATCH
+            if (shaderSucceeded && shaderVersionToSave != null) {
+                prefs.edit().putString(KEY_LAST_SHADER_VERSION, shaderVersionToSave).apply()
             }
         }
 
@@ -168,11 +193,14 @@ class UpdateCheckWorker(
             }
         }
 
-        if (packsSucceeded && syncStateEtagToSave != null) {
-            prefs.edit().putString(KEY_SYNC_STATE_ETAG, syncStateEtagToSave).apply()
+        if (packsSucceeded && shaderSucceeded) {
+            prefs.edit().apply {
+                if (syncStateEtagToSave != null) putString(KEY_SYNC_STATE_ETAG, syncStateEtagToSave)
+                putInt(KEY_LAST_APP_VERSION_CODE, BuildConfig.VERSION_CODE)
+            }.apply()
         }
 
-        return if (!packsSucceeded && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+        return if ((!packsSucceeded || !shaderSucceeded) && runAttemptCount < MAX_RETRY_ATTEMPTS) {
             Result.retry()
         } else {
             Result.success()
@@ -238,6 +266,8 @@ class UpdateCheckWorker(
         private const val KEY_LAST_NOTIFIED_VERSION_CODE = "last_notified_version_code"
         private const val KEY_LAST_NOTIFIED_PACKS_VERSION = "last_notified_packs_version"
         private const val KEY_LAST_PACKS_VERSION = "last_packs_version"
+        private const val KEY_LAST_SHADER_VERSION = "last_shader_version"
+        private const val KEY_LAST_APP_VERSION_CODE = "last_app_version_code"
         private const val KEY_SYNC_STATE_ETAG = "sync_state_etag"
         private const val KEY_PENDING_UPDATE_NOT_BEFORE = "pending_update_not_before"
         private const val KEY_LAST_FOREGROUND_CHECK_MS = "last_foreground_check_ms"
@@ -254,8 +284,6 @@ class UpdateCheckWorker(
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
             val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(
-                12,
-                TimeUnit.HOURS,
                 3,
                 TimeUnit.HOURS,
             )
@@ -312,16 +340,28 @@ class UpdateCheckWorker(
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_LAST_PACKS_VERSION, null)
 
+        fun savedShaderVersion(context: Context): String? =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_SHADER_VERSION, null)
+
+        fun savedAppVersionCode(context: Context): Int =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getInt(KEY_LAST_APP_VERSION_CODE, -1)
+
         fun saveSyncStateSnapshot(
             context: Context,
             etag: String?,
             packsVersion: String?,
+            shaderVersion: String? = null,
+            appVersionCode: Int = BuildConfig.VERSION_CODE,
         ) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .apply {
                     if (etag != null) putString(KEY_SYNC_STATE_ETAG, etag)
                     if (packsVersion != null) putString(KEY_LAST_PACKS_VERSION, packsVersion)
+                    if (shaderVersion != null) putString(KEY_LAST_SHADER_VERSION, shaderVersion)
+                    putInt(KEY_LAST_APP_VERSION_CODE, appVersionCode)
                 }
                 .apply()
         }

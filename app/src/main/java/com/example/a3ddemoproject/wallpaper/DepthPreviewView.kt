@@ -152,6 +152,11 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
         shownSinceMs = SystemClock.elapsedRealtime()
     }
 
+    /** Check if a newer shader was downloaded via `/api/shader` and reload it on the GL thread. */
+    fun requestShaderReload() {
+        depthRenderer.requestShaderReload()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!config.hasInteractiveTouch && activePointerId == MotionEvent.INVALID_POINTER_ID) {
             return super.onTouchEvent(event)
@@ -221,6 +226,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
         if (visibility == View.VISIBLE) {
             onResume()
             registerSensors()
+            depthRenderer.requestShaderReload()
             shownSinceMs = SystemClock.elapsedRealtime()
         } else {
             unregisterSensors()
@@ -268,6 +274,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onDrawFrame(gl: GL10?) {
+            depthRenderer.applyPendingShader()
             val packChanged = depthRenderer.applyPendingPack()
             if (packChanged) {
                 touchQueue.clear()

@@ -82,6 +82,7 @@ fun GalleryScreen(
     onCloseCategory: () -> Unit,
     onOpenPack: (WallpaperPack) -> Unit,
     onOpenPolls: () -> Unit,
+    onOpenRedeemCode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (openCategory == null) {
@@ -196,6 +197,13 @@ fun GalleryScreen(
             }
 
             item(span = { GridItemSpan(maxLineSpan) }) {
+                RedeemCodeHomeCard(
+                    onClick = onOpenRedeemCode,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
+            item(span = { GridItemSpan(maxLineSpan) }) {
                 PollsHomeCard(
                     onClick = onOpenPolls,
                     modifier = Modifier.padding(top = 4.dp),
@@ -256,6 +264,46 @@ fun GalleryScreen(
                 isLikedByUser = userReactions[pack.id] == Reaction.LIKE,
                 onClick = { onOpenPack(pack) },
             )
+        }
+    }
+}
+
+@Composable
+private fun RedeemCodeHomeCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Have a custom wallpaper code?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Enter your WhatsApp unlock code to download your private 3D wallpaper.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+            ) {
+                Text("Redeem code")
+            }
         }
     }
 }
