@@ -750,6 +750,18 @@ private fun DepthWallpaperApp(
             tunedPackIds = refreshTuned(store, packs)
             openLiveWallpaperPicker(context)
         },
+        onRemoveWallpaper = {
+            scope.launch {
+                val removed = withContext(Dispatchers.IO) {
+                    WallpaperClearHelper.clearIfAuradepth(context)
+                }
+                if (removed) {
+                    toast(context, "Wallpaper removed")
+                } else {
+                    toast(context, "Auradepth is not currently set on your screen")
+                }
+            }
+        },
         onSaveTuning = { config ->
             persist(store, pack.id, config, shippedConfig)
             tunedPackIds = refreshTuned(store, packs)

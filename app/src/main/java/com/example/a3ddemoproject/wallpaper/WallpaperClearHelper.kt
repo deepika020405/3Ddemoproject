@@ -13,24 +13,32 @@ object WallpaperClearHelper {
 
     private const val TAG = "WallpaperClearHelper"
 
-    fun clearIfAuradepth(context: Context) {
+    /**
+     * Clears Home and Lock screens if Auradepth is currently active.
+     * Returns true when Auradepth was active and at least one screen was cleared.
+     */
+    fun clearIfAuradepth(context: Context): Boolean {
         val appContext = context.applicationContext
-        val manager = WallpaperManager.getInstance(appContext) ?: return
+        val manager = WallpaperManager.getInstance(appContext) ?: return false
         val expectedComponent = ComponentName(appContext, DepthWallpaperService::class.java)
         val activeComponent = runCatching { manager.wallpaperInfo?.component }.getOrNull()
 
         // Only clear if Auradepth itself is currently the active live wallpaper.
-        if (activeComponent != expectedComponent) return
+        if (activeComponent != expectedComponent) return false
 
+        var cleared = false
         runCatching {
             manager.clear(WallpaperManager.FLAG_SYSTEM)
+            cleared = true
         }.onFailure { error ->
             Log.w(TAG, "Could not clear home screen wallpaper", error)
         }
         runCatching {
             manager.clear(WallpaperManager.FLAG_LOCK)
+            cleared = true
         }.onFailure { error ->
             Log.w(TAG, "Could not clear lock screen wallpaper", error)
         }
+        return cleared
     }
 }

@@ -58,6 +58,7 @@ fun PreviewScreen(
     isTuned: Boolean,
     onBack: () -> Unit,
     onApply: (WallpaperConfig) -> Unit,
+    onRemoveWallpaper: () -> Unit,
     onSaveTuning: (WallpaperConfig) -> Unit,
     onReset: () -> Unit,
     reaction: Reaction,
@@ -112,6 +113,7 @@ fun PreviewScreen(
                 isLive = isLive,
                 onConfigChange = { config = it },
                 onApply = { onApply(config) },
+                onRemoveWallpaper = onRemoveWallpaper,
                 onSaveTuning = { onSaveTuning(config) },
                 onReset = {
                     config = shippedConfig
@@ -168,8 +170,24 @@ fun PreviewScreen(
                         }
                     }
                 }
-                Button(onClick = { onApply(config) }) {
-                    Text(text = if (isLive) "Re-apply wallpaper" else "Set as wallpaper")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(onClick = { onApply(config) }) {
+                        Text(text = if (isLive) "Re-apply wallpaper" else "Set as wallpaper")
+                    }
+                    if (isLive) {
+                        OutlinedButton(
+                            onClick = onRemoveWallpaper,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                                contentColor = OnScrim,
+                            ),
+                        ) {
+                            Text("Remove")
+                        }
+                    }
                 }
             }
         }
@@ -218,6 +236,7 @@ private fun TuningPanel(
     isLive: Boolean,
     onConfigChange: (WallpaperConfig) -> Unit,
     onApply: () -> Unit,
+    onRemoveWallpaper: () -> Unit,
     onSaveTuning: () -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
@@ -386,6 +405,11 @@ private fun TuningPanel(
             Spacer(Modifier.height(12.dp))
             Button(onClick = onApply, modifier = Modifier.fillMaxWidth()) {
                 Text(if (isLive) "Re-apply wallpaper" else "Set as wallpaper")
+            }
+            if (isLive) {
+                OutlinedButton(onClick = onRemoveWallpaper, modifier = Modifier.fillMaxWidth()) {
+                    Text("Remove wallpaper")
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
