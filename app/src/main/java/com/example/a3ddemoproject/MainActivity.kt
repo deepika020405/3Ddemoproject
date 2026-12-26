@@ -772,7 +772,7 @@ private sealed class UpdateDialogUiState {
     data object Idle : UpdateDialogUiState()
     data class Downloading(val progressPercent: Int?, val isPending: Boolean = false) : UpdateDialogUiState()
     data class Paused(val progressPercent: Int?, val reason: String) : UpdateDialogUiState()
-    data object Verifying : UpdateDialogUiState()
+    data class Verifying(val file: File, val expectedSha256: String?) : UpdateDialogUiState()
     data class NeedsInstallPermission(val file: File) : UpdateDialogUiState()
     data class ReadyToInstall(val file: File) : UpdateDialogUiState()
     data class Error(val message: String, val allowBrowserFallback: Boolean) : UpdateDialogUiState()
@@ -791,38 +791,41 @@ private fun AppUpdateDialog(
     }
     var resumeTick by remember(info.versionCode) { mutableIntStateOf(0) }
 
-    suspend fun verifyAndProceed(file: File, expectedSha256: String?) {
-        uiState = UpdateDialogUiState.Verifying
-        when (val result = ApkUpdateInstaller.verifyFileSha256Async(file, expectedSha256)) {
+    // Run SHA-256 verification in its own LaunchedEffect keyed on the Verifying target so
+    // stopping the DownloadManager poll loop (`shouldPoll` -> false) can never cancel it.
+    val verifyingState = uiState as? UpdateDialogUiState.Verifying
+    LaunchedEffect(info.versionCode, verifyingState?.file?.absolutePath, verifyingState?.expectedSha256) {
+        val target = verifyingState ?: return@LaunchedEffect
+        when (val result = ApkUpdateInstaller.verifyFileSha256Async(target.file, target.expectedSha256)) {
             is ApkUpdateInstaller.Sha256Result.Verified -> {
                 if (ApkUpdateInstaller.canRequestPackageInstalls(context)) {
-                    uiState = UpdateDialogUiState.ReadyToInstall(file)
-                    if (!ApkUpdateInstaller.launchInstall(context, file)) {
+                    uiState = UpdateDialogUiState.ReadyToInstall(target.file)
+                    if (!ApkUpdateInstaller.launchInstall(context, target.file)) {
                         uiState = UpdateDialogUiState.Error(
                             message = "Could not open the Android installer for this APK.",
                             allowBrowserFallback = true,
                         )
                     }
                 } else {
-                    uiState = UpdateDialogUiState.NeedsInstallPermission(file)
+                    uiState = UpdateDialogUiState.NeedsInstallPermission(target.file)
                 }
             }
             is ApkUpdateInstaller.Sha256Result.Mismatch -> {
-                ApkUpdateInstaller.clearDownload(context)
+                withContext(Dispatchers.IO) { ApkUpdateInstaller.clearDownload(context) }
                 uiState = UpdateDialogUiState.Error(
                     message = "SHA-256 verification failed. The downloaded APK was removed for safety.",
                     allowBrowserFallback = false,
                 )
             }
             is ApkUpdateInstaller.Sha256Result.FileMissing -> {
-                ApkUpdateInstaller.clearDownload(context)
+                withContext(Dispatchers.IO) { ApkUpdateInstaller.clearDownload(context) }
                 uiState = UpdateDialogUiState.Error(
                     message = "Downloaded APK file is missing. Please try again.",
                     allowBrowserFallback = true,
                 )
             }
             is ApkUpdateInstaller.Sha256Result.ReadError -> {
-                ApkUpdateInstaller.clearDownload(context)
+                withContext(Dispatchers.IO) { ApkUpdateInstaller.clearDownload(context) }
                 uiState = UpdateDialogUiState.Error(
                     message = result.message,
                     allowBrowserFallback = true,
@@ -862,7 +865,7 @@ private fun AppUpdateDialog(
                 uiState = UpdateDialogUiState.Paused(status.progressPercent, status.reason)
             }
             is ApkUpdateInstaller.DownloadStatus.Complete -> {
-                verifyAndProceed(status.file, info.apkSha256 ?: status.expectedSha256)
+                uiState = UpdateDialogUiState.Verifying(status.file, info.apkSha256 ?: status.expectedSha256)
             }
             is ApkUpdateInstaller.DownloadStatus.Failed -> {
                 if (current is UpdateDialogUiState.Downloading || current is UpdateDialogUiState.Paused) {
@@ -890,7 +893,7 @@ private fun AppUpdateDialog(
                     uiState = UpdateDialogUiState.Paused(status.progressPercent, status.reason)
                 }
                 is ApkUpdateInstaller.DownloadStatus.Complete -> {
-                    verifyAndProceed(status.file, info.apkSha256 ?: status.expectedSha256)
+                    uiState = UpdateDialogUiState.Verifying(status.file, info.apkSha256 ?: status.expectedSha256)
                     break
                 }
                 is ApkUpdateInstaller.DownloadStatus.Failed -> {
@@ -1054,9 +1057,7 @@ private fun AppUpdateDialog(
                 is UpdateDialogUiState.ReadyToInstall -> {
                     Button(
                         onClick = {
-                            scope.launch {
-                                verifyAndProceed(state.file, info.apkSha256)
-                            }
+                            uiState = UpdateDialogUiState.Verifying(state.file, info.apkSha256)
                         },
                     ) {
                         Text("Install update")

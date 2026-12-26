@@ -34,7 +34,7 @@ import java.util.concurrent.TimeUnit
  * Periodically checks for published wallpaper packs, shader updates, custom unlocked packs,
  * and newer APK releases.
  *
- * - Runs every 3 hours (no flex window), connected network constraint, and exponential backoff.
+ * - Runs every 2 hours (no flex window), connected network constraint, and exponential backoff.
  * - First checks lightweight `<SUPPORT_WEBSITE_URL>/api/sync-state` (ETag / 304) and only fetches
  *   `/api/packs`, `/api/shader`, or `/api/app-update` when something changed. Falls back cleanly
  *   if `/api/sync-state` is not yet deployed.
@@ -284,7 +284,7 @@ class UpdateCheckWorker(
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
             val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(
-                3,
+                2,
                 TimeUnit.HOURS,
             )
                 .setConstraints(constraints)

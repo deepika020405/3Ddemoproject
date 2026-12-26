@@ -659,7 +659,7 @@ Install only a download whose SHA-256 is `apkSha256`. Compare the code, never `v
 
 ### Background check and notifications (`UpdateCheckWorker`)
 
-- WorkManager, unique periodic work every 3 hours, `NetworkType.CONNECTED`. It checks the update
+- WorkManager, unique periodic work every 2 hours, `NetworkType.CONNECTED`. It checks the update
   endpoint and syncs the packs.
 - Notify once per release and once per new set of packs: remember the last notified `versionCode` and
   pack ids. Notify for **new pack ids**, not for every `version` change (that also changes when a title
