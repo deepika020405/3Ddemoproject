@@ -35,7 +35,16 @@ object ApkUpdateInstaller {
 
     sealed class DownloadStatus {
         data object Idle : DownloadStatus()
-        data class Downloading(val downloadId: Long, val progressPercent: Int?) : DownloadStatus()
+        data class Downloading(
+            val downloadId: Long,
+            val progressPercent: Int?,
+            val isPending: Boolean = false,
+        ) : DownloadStatus()
+        data class Paused(
+            val downloadId: Long,
+            val progressPercent: Int?,
+            val reason: String,
+        ) : DownloadStatus()
         data class Complete(val downloadId: Long, val file: File, val expectedSha256: String?) : DownloadStatus()
         data class Failed(val message: String) : DownloadStatus()
     }
@@ -135,6 +144,30 @@ object ApkUpdateInstaller {
         }
     }
 
+    /** Maps `DownloadManager.COLUMN_REASON` for `STATUS_PAUSED` to clear user-facing text. */
+    fun pausedReasonMessage(reasonCode: Int): String = when (reasonCode) {
+        DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Waiting for network connection."
+        DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Waiting for Wi-Fi to continue download."
+        DownloadManager.PAUSED_WAITING_TO_RETRY -> "Download paused. Waiting to retry..."
+        else -> "Download paused (code $reasonCode)."
+    }
+
+    /** Maps `DownloadManager.COLUMN_REASON` for `STATUS_FAILED` to clear user-facing text. */
+    fun failedReasonMessage(reasonCode: Int): String = when (reasonCode) {
+        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage space to download the update."
+        DownloadManager.ERROR_FILE_ERROR -> "Could not save the update file on device storage."
+        DownloadManager.ERROR_HTTP_DATA_ERROR,
+        DownloadManager.ERROR_UNHANDLED_HTTP_CODE,
+        -> "Server error while downloading update (code $reasonCode)."
+        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Download link redirected too many times."
+        DownloadManager.ERROR_CANNOT_RESUME -> "Download interrupted and could not resume."
+        DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Download storage is unavailable."
+        else -> "Download failed (code $reasonCode). Check your connection and try again."
+    }
+
+    suspend fun queryStatusAsync(context: Context, targetVersionCode: Int): DownloadStatus =
+        withContext(Dispatchers.IO) { queryStatus(context, targetVersionCode) }
+
     fun queryStatus(context: Context, targetVersionCode: Int): DownloadStatus {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedVersion = prefs.getInt(KEY_VERSION_CODE, -1)
@@ -159,21 +192,28 @@ object ApkUpdateInstaller {
             }
             val statusIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
             val status = if (statusIdx >= 0) c.getInt(statusIdx) else return DownloadStatus.Idle
+            val reasonIdx = c.getColumnIndex(DownloadManager.COLUMN_REASON)
+            val reasonCode = if (reasonIdx >= 0) c.getInt(reasonIdx) else 0
+            val downloadedIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val totalIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            val downloaded = if (downloadedIdx >= 0) c.getLong(downloadedIdx) else 0L
+            val total = if (totalIdx >= 0) c.getLong(totalIdx) else -1L
+            val percent = if (total > 0L && downloaded >= 0L) {
+                ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+            } else {
+                null
+            }
             return when (status) {
-                DownloadManager.STATUS_PENDING,
-                DownloadManager.STATUS_PAUSED,
-                DownloadManager.STATUS_RUNNING,
-                -> {
-                    val downloadedIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-                    val totalIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-                    val downloaded = if (downloadedIdx >= 0) c.getLong(downloadedIdx) else 0L
-                    val total = if (totalIdx >= 0) c.getLong(totalIdx) else -1L
-                    val percent = if (total > 0L && downloaded >= 0L) {
-                        ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                    } else {
-                        null
-                    }
-                    DownloadStatus.Downloading(downloadId, percent)
+                DownloadManager.STATUS_PENDING -> {
+                    DownloadStatus.Downloading(downloadId, percent, isPending = true)
+                }
+                DownloadManager.STATUS_RUNNING -> {
+                    DownloadStatus.Downloading(downloadId, percent, isPending = false)
+                }
+                DownloadManager.STATUS_PAUSED -> {
+                    val reason = pausedReasonMessage(reasonCode)
+                    runCatching { Log.i(TAG, "APK download $downloadId paused: reason=$reasonCode ($reason)") }
+                    DownloadStatus.Paused(downloadId, percent, reason)
                 }
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     val dir = updatesDir(context)
@@ -191,8 +231,10 @@ object ApkUpdateInstaller {
                     }
                 }
                 DownloadManager.STATUS_FAILED -> {
+                    val message = failedReasonMessage(reasonCode)
+                    runCatching { Log.w(TAG, "APK download $downloadId failed: reason=$reasonCode ($message)") }
                     clearDownload(context)
-                    DownloadStatus.Failed("Download failed. Check your connection and try again.")
+                    DownloadStatus.Failed(message)
                 }
                 else -> DownloadStatus.Idle
             }

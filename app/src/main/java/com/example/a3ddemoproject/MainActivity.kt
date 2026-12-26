@@ -770,7 +770,8 @@ private fun DepthWallpaperApp(
 
 private sealed class UpdateDialogUiState {
     data object Idle : UpdateDialogUiState()
-    data class Downloading(val progressPercent: Int?) : UpdateDialogUiState()
+    data class Downloading(val progressPercent: Int?, val isPending: Boolean = false) : UpdateDialogUiState()
+    data class Paused(val progressPercent: Int?, val reason: String) : UpdateDialogUiState()
     data object Verifying : UpdateDialogUiState()
     data class NeedsInstallPermission(val file: File) : UpdateDialogUiState()
     data class ReadyToInstall(val file: File) : UpdateDialogUiState()
@@ -853,15 +854,18 @@ private fun AppUpdateDialog(
         if (current is UpdateDialogUiState.Verifying || current is UpdateDialogUiState.ReadyToInstall) {
             return@LaunchedEffect
         }
-        when (val status = ApkUpdateInstaller.queryStatus(context, info.versionCode)) {
+        when (val status = withContext(Dispatchers.IO) { ApkUpdateInstaller.queryStatus(context, info.versionCode) }) {
             is ApkUpdateInstaller.DownloadStatus.Downloading -> {
-                uiState = UpdateDialogUiState.Downloading(status.progressPercent)
+                uiState = UpdateDialogUiState.Downloading(status.progressPercent, status.isPending)
+            }
+            is ApkUpdateInstaller.DownloadStatus.Paused -> {
+                uiState = UpdateDialogUiState.Paused(status.progressPercent, status.reason)
             }
             is ApkUpdateInstaller.DownloadStatus.Complete -> {
                 verifyAndProceed(status.file, info.apkSha256 ?: status.expectedSha256)
             }
             is ApkUpdateInstaller.DownloadStatus.Failed -> {
-                if (current is UpdateDialogUiState.Downloading) {
+                if (current is UpdateDialogUiState.Downloading || current is UpdateDialogUiState.Paused) {
                     uiState = UpdateDialogUiState.Error(
                         message = status.message,
                         allowBrowserFallback = true,
@@ -872,15 +876,18 @@ private fun AppUpdateDialog(
         }
     }
 
-    // Poll DownloadManager while downloading so the progress bar updates smoothly.
-    val isDownloading = uiState is UpdateDialogUiState.Downloading
-    LaunchedEffect(info.versionCode, isDownloading) {
-        if (!isDownloading) return@LaunchedEffect
+    // Poll DownloadManager on Dispatchers.IO while downloading or paused so UI stays responsive.
+    val shouldPoll = uiState is UpdateDialogUiState.Downloading || uiState is UpdateDialogUiState.Paused
+    LaunchedEffect(info.versionCode, shouldPoll) {
+        if (!shouldPoll) return@LaunchedEffect
         while (true) {
             delay(500L)
-            when (val status = ApkUpdateInstaller.queryStatus(context, info.versionCode)) {
+            when (val status = withContext(Dispatchers.IO) { ApkUpdateInstaller.queryStatus(context, info.versionCode) }) {
                 is ApkUpdateInstaller.DownloadStatus.Downloading -> {
-                    uiState = UpdateDialogUiState.Downloading(status.progressPercent)
+                    uiState = UpdateDialogUiState.Downloading(status.progressPercent, status.isPending)
+                }
+                is ApkUpdateInstaller.DownloadStatus.Paused -> {
+                    uiState = UpdateDialogUiState.Paused(status.progressPercent, status.reason)
                 }
                 is ApkUpdateInstaller.DownloadStatus.Complete -> {
                     verifyAndProceed(status.file, info.apkSha256 ?: status.expectedSha256)
@@ -904,7 +911,7 @@ private fun AppUpdateDialog(
     fun startUpdateDownload() {
         val id = ApkUpdateInstaller.startDownload(context, info)
         if (id != null) {
-            uiState = UpdateDialogUiState.Downloading(progressPercent = null)
+            uiState = UpdateDialogUiState.Downloading(progressPercent = null, isPending = true)
         } else {
             openUpdateUrl(context, info.apkUrl)
             if (!info.forceUpdate) onDismiss()
@@ -936,8 +943,11 @@ private fun AppUpdateDialog(
                 )
                 when (state) {
                     is UpdateDialogUiState.Downloading -> {
-                        val label = state.progressPercent?.let { "Downloading... $it%" }
-                            ?: "Downloading..."
+                        val label = when {
+                            state.isPending -> "Starting download..."
+                            state.progressPercent != null -> "Downloading... ${state.progressPercent}%"
+                            else -> "Downloading..."
+                        }
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
@@ -950,6 +960,20 @@ private fun AppUpdateDialog(
                             )
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    is UpdateDialogUiState.Paused -> {
+                        val prefix = state.progressPercent?.let { "Paused at $it%: " } ?: "Paused: "
+                        Text(
+                            text = "$prefix${state.reason}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        if (state.progressPercent != null) {
+                            LinearProgressIndicator(
+                                progress = { state.progressPercent / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                     is UpdateDialogUiState.Verifying -> {
@@ -994,7 +1018,18 @@ private fun AppUpdateDialog(
                 }
                 is UpdateDialogUiState.Downloading -> {
                     Button(onClick = {}, enabled = false) {
-                        Text(state.progressPercent?.let { "$it%" } ?: "Downloading")
+                        Text(
+                            when {
+                                state.isPending -> "Starting"
+                                state.progressPercent != null -> "${state.progressPercent}%"
+                                else -> "Downloading"
+                            },
+                        )
+                    }
+                }
+                is UpdateDialogUiState.Paused -> {
+                    Button(onClick = ::startUpdateDownload) {
+                        Text("Restart")
                     }
                 }
                 is UpdateDialogUiState.Verifying -> {
@@ -1035,7 +1070,8 @@ private fun AppUpdateDialog(
             }
         },
         dismissButton = when {
-            state is UpdateDialogUiState.Error && state.allowBrowserFallback -> {
+            state is UpdateDialogUiState.Paused ||
+                (state is UpdateDialogUiState.Error && state.allowBrowserFallback) -> {
                 {
                     TextButton(onClick = { openUpdateUrl(context, info.apkUrl) }) {
                         Text("Browser")

@@ -256,4 +256,30 @@ class PackSyncAndUpdateTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun apkUpdateInstaller_mapsPausedAndFailedReasonCodes() {
+        assertEquals(
+            "Waiting for network connection.",
+            ApkUpdateInstaller.pausedReasonMessage(android.app.DownloadManager.PAUSED_WAITING_FOR_NETWORK),
+        )
+        assertEquals(
+            "Waiting for Wi-Fi to continue download.",
+            ApkUpdateInstaller.pausedReasonMessage(android.app.DownloadManager.PAUSED_QUEUED_FOR_WIFI),
+        )
+        assertEquals(
+            "Download paused. Waiting to retry...",
+            ApkUpdateInstaller.pausedReasonMessage(android.app.DownloadManager.PAUSED_WAITING_TO_RETRY),
+        )
+        assertTrue(
+            ApkUpdateInstaller.pausedReasonMessage(999).contains("999"),
+        )
+        assertEquals(
+            "Not enough storage space to download the update.",
+            ApkUpdateInstaller.failedReasonMessage(android.app.DownloadManager.ERROR_INSUFFICIENT_SPACE),
+        )
+        assertTrue(
+            ApkUpdateInstaller.failedReasonMessage(999).contains("999"),
+        )
+    }
 }
