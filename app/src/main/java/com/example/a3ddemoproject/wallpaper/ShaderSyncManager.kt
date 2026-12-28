@@ -37,6 +37,10 @@ data class ShaderMetadata(
     val areaCenterKeys: Set<String> = emptySet(),
     val pointKeys: Set<String> = emptySet(),
     val angleDegKeys: Set<String> = emptySet(),
+    val wipeKeys: Set<String> = DEFAULT_WIPE_KEYS,
+    val burstKeys: Set<String> = DEFAULT_BURST_KEYS,
+    val touchKeys: Set<String> = DEFAULT_TOUCH_KEYS,
+    val clockKeys: Set<String> = DEFAULT_CLOCK_KEYS,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", version)
@@ -53,6 +57,15 @@ data class ShaderMetadata(
             "animatedKeys",
             JSONArray().apply {
                 animatedKeys.sorted().forEach { put(it) }
+            },
+        )
+        put(
+            "interactive",
+            JSONObject().apply {
+                put("wipeKeys", JSONArray().apply { wipeKeys.sorted().forEach { put(it) } })
+                put("burstKeys", JSONArray().apply { burstKeys.sorted().forEach { put(it) } })
+                put("touchKeys", JSONArray().apply { touchKeys.sorted().forEach { put(it) } })
+                put("clockKeys", JSONArray().apply { clockKeys.sorted().forEach { put(it) } })
             },
         )
         put(
@@ -80,6 +93,11 @@ data class ShaderMetadata(
         private val DEFAULT_POINTS = setOf("flareAt")
         private val DEFAULT_ANGLES_DEG = setOf("spinAngle")
 
+        private val DEFAULT_WIPE_KEYS = setOf("frost")
+        private val DEFAULT_BURST_KEYS = setOf("fireworks")
+        private val DEFAULT_TOUCH_KEYS = emptySet<String>()
+        private val DEFAULT_CLOCK_KEYS = setOf("clock")
+
         private val DEFAULT_NUMERIC_DEFAULTS = mapOf(
             "movement" to 0.07f,
             "zoom" to 1.09f,
@@ -94,6 +112,14 @@ data class ShaderMetadata(
             "unlockZoom" to 0.1f,
             "focusX" to 0.5f,
             "focusY" to 0.5f,
+            "wipeDepth" to TouchEffects.FROST_DEPTH,
+            "wipeRefreezeSec" to TouchEffects.REFREEZE_SECONDS,
+            "wipeRadius" to TouchEffects.FINGER,
+            "burstDepth" to TouchEffects.FIREWORK_DEPTH,
+            "burstRiseSec" to TouchEffects.FW_RISE,
+            "burstLifeSec" to TouchEffects.FW_LIFE,
+            "burstChargeMs" to TouchEffects.CHARGE_MS,
+            "touchDepth" to TouchEffects.DEFAULT_TOUCH_DEPTH,
         )
 
         /** Metadata matching the bundled `assets/shaders/parallax.frag`. */
@@ -108,6 +134,10 @@ data class ShaderMetadata(
             areaCenterKeys = DEFAULT_AREA_CENTER,
             pointKeys = DEFAULT_POINTS,
             angleDegKeys = DEFAULT_ANGLES_DEG,
+            wipeKeys = DEFAULT_WIPE_KEYS,
+            burstKeys = DEFAULT_BURST_KEYS,
+            touchKeys = DEFAULT_TOUCH_KEYS,
+            clockKeys = DEFAULT_CLOCK_KEYS,
         )
 
         private const val TAG = "ShaderMetadata"
@@ -147,6 +177,11 @@ data class ShaderMetadata(
             } else {
                 DEFAULT_ANIMATED_KEYS
             }
+            val interactiveObj = json.optJSONObject("interactive")
+            val wipeKeys = interactiveObj?.stringSet("wipeKeys") ?: DEFAULT_WIPE_KEYS
+            val burstKeys = interactiveObj?.stringSet("burstKeys") ?: DEFAULT_BURST_KEYS
+            val touchKeys = interactiveObj?.stringSet("touchKeys") ?: DEFAULT_TOUCH_KEYS
+            val clockKeys = interactiveObj?.stringSet("clockKeys") ?: DEFAULT_CLOCK_KEYS
             val uniformsObj = json.optJSONObject("uniforms")
             val areaBounds = uniformsObj?.stringSet("areaBounds") ?: DEFAULT_AREA_BOUNDS
             val areaCenter = uniformsObj?.stringSet("areaCenter") ?: DEFAULT_AREA_CENTER
@@ -163,6 +198,10 @@ data class ShaderMetadata(
                 areaCenterKeys = areaCenter,
                 pointKeys = points,
                 angleDegKeys = anglesDeg,
+                wipeKeys = wipeKeys,
+                burstKeys = burstKeys,
+                touchKeys = touchKeys,
+                clockKeys = clockKeys,
             )
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "could not parse /api/shader response", e) }
@@ -621,7 +660,7 @@ object ShaderUniformMath {
     /** Reserved uniforms owned exclusively by Kotlin code (never overwritten by dynamic config binding). */
     val RESERVED_UNIFORMS: Set<String> = setOf(
         "uImage", "uDepth", "uBlur", "uBg", "uHasBg",
-        "uWipe", "uBursts", "uClockHands", "uFireworks",
+        "uWipe", "uBursts", "uTouch", "uTouchVel", "uClockHands", "uFireworks",
         "uOffset", "uCover", "uFocus", "uFit", "uSubject",
         "uUnlock", "uTime", "uStress",
     )
@@ -631,6 +670,9 @@ object ShaderUniformMath {
         "fit", "focusX", "focusY", "subject",
         "autoSway", "smoothing", "spring", "vertical", "sensitivity",
         "unlockZoom", "fireworks", "midnight",
+        "wipeDepth", "wipeRefreezeSec", "wipeRadius",
+        "burstDepth", "burstRiseSec", "burstLifeSec", "burstChargeMs",
+        "touchDepth",
     )
 
     /** Maps a config key `foo` to GLSL uniform name `uFoo`. */

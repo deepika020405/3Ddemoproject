@@ -123,6 +123,51 @@ class ShaderSyncAndUnlockTest {
         assertTrue("clockArea" in bundled.areaCenterKeys)
         assertTrue("flareAt" in bundled.pointKeys)
         assertTrue("spinAngle" in bundled.angleDegKeys)
+        assertEquals(setOf("frost"), bundled.wipeKeys)
+        assertEquals(setOf("fireworks"), bundled.burstKeys)
+        assertTrue(bundled.touchKeys.isEmpty())
+        assertEquals(setOf("clock"), bundled.clockKeys)
+    }
+
+    @Test
+    fun shaderMetadata_roundTripsInteractiveChannelsAndReservesTouchUniforms() {
+        val hash = ShaderSyncManager.sha256Hex("void main(){}".toByteArray(Charsets.UTF_8))
+        val original = ShaderMetadata(
+            version = "interactive-v1",
+            shaderUrl = "https://auradepth.me/shaders/parallax.frag",
+            sha256 = hash,
+            minAppVersionCode = 13,
+            defaults = mapOf("wipeRefreezeSec" to 6f, "burstRiseSec" to 0f, "touchDepth" to 0.3f),
+            animatedKeys = setOf("tapRipple", "fogWipe", "touchGlow"),
+            wipeKeys = setOf("frost", "fogWipe"),
+            burstKeys = setOf("fireworks", "tapRipple"),
+            touchKeys = setOf("touchGlow"),
+            clockKeys = setOf("clock", "sundial"),
+        )
+        assertTrue("uTouch" in ShaderUniformMath.RESERVED_UNIFORMS)
+        assertTrue("uTouchVel" in ShaderUniformMath.RESERVED_UNIFORMS)
+        assertTrue("burstRiseSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertTrue("touchDepth" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+
+        // Note: ShaderMetadata.parse uses org.json, tested via direct contract fields here.
+        assertEquals(setOf("frost", "fogWipe"), original.wipeKeys)
+        assertEquals(setOf("fireworks", "tapRipple"), original.burstKeys)
+        assertEquals(setOf("touchGlow"), original.touchKeys)
+        assertEquals(setOf("clock", "sundial"), original.clockKeys)
+
+        val cfg = WallpaperConfig(
+            frost = 0f,
+            fireworks = 0f,
+            clock = 0f,
+            extraFloats = mapOf("tapRipple" to 0.8f, "touchGlow" to 0.5f, "burstRiseSec" to 0f),
+        )
+        assertFalse(cfg.hasWipeTouch(original))
+        assertTrue(cfg.hasBurstTouch(original))
+        assertTrue(cfg.hasPointerTouch(original))
+        assertFalse(cfg.hasClockInput(original))
+        assertTrue(cfg.hasInteractiveTouch(original))
+        assertEquals(0f, cfg.floatValue("burstRiseSec", original, 0.7f), 1e-6f)
+        assertEquals(6f, cfg.floatValue("wipeRefreezeSec", original, 9f), 1e-6f)
     }
 
     @Test

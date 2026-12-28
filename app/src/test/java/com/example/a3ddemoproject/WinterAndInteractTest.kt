@@ -1,6 +1,8 @@
 package com.example.a3ddemoproject
 
+import com.example.a3ddemoproject.wallpaper.ShaderMetadata
 import com.example.a3ddemoproject.wallpaper.TouchEffects
+import com.example.a3ddemoproject.wallpaper.TouchInputQueue
 import com.example.a3ddemoproject.wallpaper.WallpaperConfig
 import com.example.a3ddemoproject.wallpaper.WallpaperFraming
 import com.example.a3ddemoproject.wallpaper.WallpaperPack
@@ -148,5 +150,101 @@ class WinterAndInteractTest {
         assertEquals(listOf("winter"), cats.map { it.id })
         assertEquals(listOf("Winter"), cats.map { it.title })
         assertTrue(abs(cats[0].packs.size - 2) == 0)
+    }
+
+    @Test
+    fun touchEffects_genericChannelsAndLivePointerWorkAndCancelCleanly() {
+        val fx = TouchEffects()
+        // Initial zero upload
+        assertTrue(fx.update(0.016f, 0L))
+
+        val meta = ShaderMetadata(
+            version = "v2",
+            shaderUrl = "https://auradepth.me/shaders/parallax.frag",
+            sha256 = "0".repeat(64),
+            wipeKeys = setOf("fogWipe"),
+            burstKeys = setOf("tapRipple"),
+            touchKeys = setOf("touchGlow"),
+        )
+        val cfg = WallpaperConfig(
+            frost = 0f,
+            fireworks = 0f,
+            extraFloats = mapOf(
+                "fogWipe" to 1f,
+                "tapRipple" to 0.9f,
+                "touchGlow" to 0.8f,
+                "wipeRefreezeSec" to 2f,
+                "burstRiseSec" to 0f,
+                "burstLifeSec" to 1f,
+                "touchDepth" to 0.5f,
+            ),
+        )
+        val params = TouchEffects.paramsFrom(cfg, meta)
+        assertEquals(2f, params.wipeRefreezeSec, 1e-5f)
+        assertEquals(0f, params.burstRiseSec, 1e-5f)
+        assertEquals(1f, params.burstLifeSec, 1e-5f)
+
+        val queue = TouchInputQueue()
+        queue.enqueue(TouchInputQueue.Event.Down(0.5f, 0.5f, 1000L))
+        queue.enqueue(TouchInputQueue.Event.Move(0.6f, 0.5f, 1100L))
+        queue.drainTo(
+            effects = fx,
+            config = cfg,
+            offsetX = 0f,
+            offsetY = 0f,
+            screenAspect = 9f / 16f,
+            imageAspect = 9f / 16f,
+            wipeEnabled = cfg.hasWipeTouch(meta),
+            burstEnabled = cfg.hasBurstTouch(meta),
+            pointerEnabled = cfg.hasPointerTouch(meta),
+            wipeDepth = 0.5f,
+            burstDepth = 0.5f,
+            pointerDepth = 0.5f,
+            params = params,
+        )
+
+        val touch = FloatArray(4)
+        val vel = FloatArray(2)
+        fx.copyTouchTo(touch, vel)
+        assertEquals(1f, touch[2], 1e-5f) // down
+        assertTrue(vel[0] > 0f) // moved right
+        assertTrue(fx.isAnimating)
+
+        // Release emits instant ripple burst (age == burstRiseSec == 0f)
+        queue.enqueue(TouchInputQueue.Event.Up(1200L))
+        queue.drainTo(
+            effects = fx,
+            config = cfg,
+            offsetX = 0f,
+            offsetY = 0f,
+            screenAspect = 9f / 16f,
+            imageAspect = 9f / 16f,
+            wipeEnabled = true,
+            burstEnabled = true,
+            pointerEnabled = true,
+            wipeDepth = 0.5f,
+            burstDepth = 0.5f,
+            pointerDepth = 0.5f,
+            params = params,
+        )
+        assertEquals(0f, fx.bursts[0].age, 1e-5f)
+        assertTrue(fx.bursts[0].size >= TouchEffects.MIN_SIZE)
+        fx.copyTouchTo(touch, vel)
+        assertEquals(0f, touch[2], 1e-5f) // up
+
+        // After wipeRefreezeSec (2s), burstLifeSec (1s), and POINTER_FADE_SECONDS (3s), settles cleanly
+        fx.update(3.5f, 4700L, params)
+        fx.update(0.016f, 4716L, params)
+        assertEquals(0f, fx.bursts[0].size, 1e-6f)
+        assertFalse(fx.isAnimating)
+
+        // Cancel clears pointer state immediately
+        fx.pointerDown(TouchEffects.Point(0.2f, 0.3f), 5000L)
+        assertTrue(fx.isAnimating)
+        fx.cancel()
+        fx.copyTouchTo(touch, vel)
+        assertEquals(0f, touch[2], 1e-6f)
+        assertEquals(0f, touch[3], 1e-6f)
+        assertFalse(fx.isAnimating)
     }
 }

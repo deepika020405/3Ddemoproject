@@ -32,6 +32,8 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
     private val touchEffects = TouchEffects()
     private val touchQueue = TouchInputQueue()
     private val burstsBuffer = FloatArray(TouchEffects.MAX_BURSTS * 4)
+    private val touchBuffer = FloatArray(4)
+    private val touchVelBuffer = FloatArray(2)
     private val clockHandsBuffer = FloatArray(3)
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
 
@@ -158,7 +160,9 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!config.hasInteractiveTouch && activePointerId == MotionEvent.INVALID_POINTER_ID) {
+        if (!config.hasInteractiveTouch(depthRenderer.shaderMetadata) &&
+            activePointerId == MotionEvent.INVALID_POINTER_ID
+        ) {
             return super.onTouchEvent(event)
         }
         val w = width.toFloat()
@@ -179,7 +183,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 if (idx >= 0) {
                     val sx = (event.getX(idx) / w).coerceIn(0f, 1f)
                     val sy = (event.getY(idx) / h).coerceIn(0f, 1f)
-                    touchQueue.enqueue(TouchInputQueue.Event.Move(sx, sy))
+                    touchQueue.enqueue(TouchInputQueue.Event.Move(sx, sy, nowMs))
                 }
                 true
             }
@@ -292,6 +296,8 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
             val nowMs = SystemClock.elapsedRealtime()
             motion.update(dt, nowMs, activeConfig)
 
+            val activeMeta = depthRenderer.shaderMetadata
+            val touchParams = TouchEffects.paramsFrom(activeConfig, activeMeta)
             touchQueue.drainTo(
                 effects = touchEffects,
                 config = activeConfig,
@@ -299,15 +305,23 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 offsetY = motion.offsetY,
                 screenAspect = depthRenderer.surfaceAspect,
                 imageAspect = depthRenderer.imageAspect,
+                wipeEnabled = activeConfig.hasWipeTouch(activeMeta),
+                burstEnabled = activeConfig.hasBurstTouch(activeMeta),
+                pointerEnabled = activeConfig.hasPointerTouch(activeMeta),
+                wipeDepth = activeConfig.floatValue("wipeDepth", activeMeta, TouchEffects.FROST_DEPTH),
+                burstDepth = activeConfig.floatValue("burstDepth", activeMeta, TouchEffects.FIREWORK_DEPTH),
+                pointerDepth = activeConfig.floatValue("touchDepth", activeMeta, TouchEffects.DEFAULT_TOUCH_DEPTH),
+                params = touchParams,
             )
-            if (touchEffects.update(dt, nowMs)) {
+            if (touchEffects.update(dt, nowMs, touchParams)) {
                 depthRenderer.uploadWipe(touchEffects.wipe)
             }
             touchEffects.copyBurstsTo(burstsBuffer)
+            touchEffects.copyTouchTo(touchBuffer, touchVelBuffer)
 
             val cal = Calendar.getInstance(TimeZone.getDefault())
             val fireworksStrength = TouchEffects.fireworksNow(activeConfig, cal)
-            val clockHands = if (activeConfig.clock > 0f) {
+            val clockHands = if (activeConfig.hasClockInput(activeMeta)) {
                 val h = TouchEffects.clockHands(cal)
                 clockHandsBuffer[0] = h[0]
                 clockHandsBuffer[1] = h[1]
@@ -333,6 +347,8 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 fireworksStrength = fireworksStrength,
                 bursts = burstsBuffer,
                 clockHands = clockHands,
+                touch = touchBuffer,
+                touchVel = touchVelBuffer,
             )
         }
     }

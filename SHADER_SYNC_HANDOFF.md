@@ -10,7 +10,8 @@ This spec describes the small API addition on `https://auradepth.me` so the Andr
 |---|---|
 | Tuning/enabling existing effects in `config.json` | No (already works via `/api/packs`) |
 | New pure-shader effects (`float`, `vec2` points, `vec4` boxes/areas) like `snow`, `rain`, `petals`, `wind`, `fog`, `aurora`, etc. | **No** (covered by this spec) |
-| New touch interactions (e.g. `uWipe`, `uBursts`), device/system inputs (e.g. clock + timezone), new CPU textures, or new media pipelines | Yes (gate via `minAppVersionCode` below) |
+| New interactive effects built on reusable channels (`uWipe`, `uBursts[4]`, `uTouch`, `uTouchVel`, `uClockHands`) | **No** (starting in Android `versionCode >= 13`) |
+| Brand-new device/system inputs (e.g. mic/audio, battery, weather), new CPU textures, or new media pipelines | Yes (gate via `minAppVersionCode` below) |
 
 ---
 
@@ -57,13 +58,27 @@ Returns the latest shader metadata and download URL (or inline source). Using `s
     "focusDepth": 0.5,
     "unlockZoom": 0.1,
     "focusX": 0.5,
-    "focusY": 0.5
+    "focusY": 0.5,
+    "wipeDepth": 0.65,
+    "wipeRefreezeSec": 9.0,
+    "wipeRadius": 0.075,
+    "burstDepth": 0.02,
+    "burstRiseSec": 0.7,
+    "burstLifeSec": 2.4,
+    "burstChargeMs": 1500.0,
+    "touchDepth": 0.5
   },
   "animatedKeys": [
     "glow", "fog", "rain", "surf", "sparkle", "leaves", "fireflies",
     "stars", "ripple", "dust", "drift", "spin", "fall", "flicker",
     "traffic", "glass", "wind", "petals", "snow", "fireworks", "clock"
   ],
+  "interactive": {
+    "wipeKeys": ["frost"],
+    "burstKeys": ["fireworks"],
+    "touchKeys": [],
+    "clockKeys": ["clock"]
+  },
   "uniforms": {
     "areaBounds": ["fallArea", "glassArea", "windArea", "frostArea"],
     "areaCenter": ["spinArea", "clockArea"],
@@ -80,6 +95,11 @@ Returns the latest shader metadata and download URL (or inline source). Using `s
 - **`minAppVersionCode`**: lowest Android `versionCode` whose runtime supports this shader's native inputs (reserved uniforms/textures). Older apps stay on their bundled shader.
 - **`defaults`**: default values for any numeric keys where `0` is not the right fallback (e.g. `snowFront: 1.0`). Keys omitted here default to `0`.
 - **`animatedKeys`**: config keys that require continuous rendering when `> 0`. Without this, new effects would pause after the phone stops tilting to save battery.
+- **`interactive`** *(optional; requires Android `versionCode >= 13` for custom keys or `uTouch`/`uTouchVel`)*: maps config keys to reusable native interactive channels so new touch effects need no APK update:
+  - `wipeKeys`: keys > 0 enable the `uWipe` (`64×128` fading mask) channel (default `["frost"]`). Tuned by `wipeDepth`, `wipeRefreezeSec`, `wipeRadius`.
+  - `burstKeys`: keys > 0 enable the `uBursts[4]` (`vec4(x, y, age, size)`) tap/hold channel (default `["fireworks"]`). Tuned by `burstDepth`, `burstRiseSec`, `burstLifeSec`, `burstChargeMs`. Set `burstRiseSec: 0` for instant tap ripples.
+  - `touchKeys`: keys > 0 enable live pointer uniforms `uTouch` (`vec4(x, y, down, age)`) and `uTouchVel` (`vec2(vx, vy)` in UV/s) (default `[]`). Tuned by `touchDepth`.
+  - `clockKeys`: keys > 0 compute local `uClockHands` (`vec3(h, m, s)`) (default `["clock"]`).
 - **`uniforms`**: tells Android how to convert top-left config coordinates into bottom-left texture UV before binding:
   - `areaBounds`: `[x0, y0, x1, y1]` → `vec4(x0, 1 - y1, x1, 1 - y0)`
   - `areaCenter`: `[x0, y0, x1, y1]` → `vec4((x0 + x1) / 2, 1 - (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2)`
@@ -112,7 +132,7 @@ Add an optional `minAppVersionCode` integer to each pack object:
 
 ## 4. Compatibility & safety guarantees
 
-1. **Keep existing reserved uniform names stable** (`uImage`, `uDepth`, `uBlur`, `uBg`, `uHasBg`, `uWipe`, `uBursts`, `uClockHands`, `uOffset`, `uCover`, `uFocus`, `uFit`, `uSubject`, `uUnlock`, `uTime`, `uStress`).
+1. **Keep existing reserved uniform names stable** (`uImage`, `uDepth`, `uBlur`, `uBg`, `uHasBg`, `uWipe`, `uBursts`, `uTouch`, `uTouchVel`, `uClockHands`, `uFireworks`, `uOffset`, `uCover`, `uFocus`, `uFit`, `uSubject`, `uUnlock`, `uTime`, `uStress`).
 2. **Keep GLSL ES 1.00 compatible** (no ES 3.0-only syntax), and keep uniform count/cost safe for budget ES 2.0 GPUs.
 3. **Never rely on the shader download succeeding**: Android always keeps the bundled `assets/shaders/parallax.frag` as fallback and rolls back automatically if download, SHA-256 verification, compile, or link fails.
 4. **Backward compatibility**: existing APKs ignore unknown JSON keys (`shaderVersion`, `minAppVersionCode`), so adding these fields is safe immediately.

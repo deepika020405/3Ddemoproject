@@ -9,6 +9,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.util.Log
@@ -84,8 +86,17 @@ class DepthWallpaperService : WallpaperService() {
         private val touchEffects = TouchEffects()
         private val touchQueue = TouchInputQueue()
         private val burstsBuffer = FloatArray(TouchEffects.MAX_BURSTS * 4)
+        private val touchBuffer = FloatArray(4)
+        private val touchVelBuffer = FloatArray(2)
         private val clockHandsBuffer = FloatArray(3)
         private var activePointerId = MotionEvent.INVALID_POINTER_ID
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        @Volatile
+        private var destroyed = false
+
+        private fun currentMetadata(): ShaderMetadata =
+            renderer?.shaderMetadata ?: ShaderSyncManager.activeMetadata(this@DepthWallpaperService)
 
         @Volatile
         private var localTimeZone: TimeZone = TimeZone.getDefault()
@@ -113,7 +124,7 @@ class DepthWallpaperService : WallpaperService() {
             authStore = AuthStore(this@DepthWallpaperService)
             loadSelection()
             store.registerListener(this)
-            setTouchEventsEnabled(config.hasInteractiveTouch)
+            setTouchEventsEnabled(config.hasInteractiveTouch(currentMetadata()))
             verifyActiveAuthorization(forceCheck = true)
 
             ContextCompat.registerReceiver(
@@ -190,6 +201,8 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            destroyed = true
+            mainHandler.removeCallbacksAndMessages(null)
             if (countedAsLive) {
                 countedAsLive = false
                 liveEngineCount.updateAndGet { (it - 1).coerceAtLeast(0) }
@@ -209,7 +222,9 @@ class DepthWallpaperService : WallpaperService() {
 
         override fun onTouchEvent(event: MotionEvent) {
             super.onTouchEvent(event)
-            if (!config.hasInteractiveTouch && activePointerId == MotionEvent.INVALID_POINTER_ID) {
+            if (!config.hasInteractiveTouch(currentMetadata()) &&
+                activePointerId == MotionEvent.INVALID_POINTER_ID
+            ) {
                 return
             }
             val w = surfaceWidth.toFloat()
@@ -230,7 +245,7 @@ class DepthWallpaperService : WallpaperService() {
                     if (idx >= 0) {
                         val sx = (event.getX(idx) / w).coerceIn(0f, 1f)
                         val sy = (event.getY(idx) / h).coerceIn(0f, 1f)
-                        touchQueue.enqueue(TouchInputQueue.Event.Move(sx, sy))
+                        touchQueue.enqueue(TouchInputQueue.Event.Move(sx, sy, nowMs))
                         renderThread?.requestRender()
                     }
                 }
@@ -313,7 +328,7 @@ class DepthWallpaperService : WallpaperService() {
             }
             val previousPack = packId
             loadSelection()
-            setTouchEventsEnabled(config.hasInteractiveTouch)
+            setTouchEventsEnabled(config.hasInteractiveTouch(currentMetadata()))
             if (packId != previousPack) {
                 renderer?.requestPack(packId)
                 // Replay the unlock zoom so the new wallpaper eases in.
@@ -403,10 +418,18 @@ class DepthWallpaperService : WallpaperService() {
                 touchEffects.reset()
             }
             val activeConfig = config
+            val activeMeta = activeRenderer.shaderMetadata
+            if (shaderChanged) {
+                val enableTouch = activeConfig.hasInteractiveTouch(activeMeta)
+                mainHandler.post {
+                    if (!destroyed) setTouchEventsEnabled(enableTouch)
+                }
+            }
             val nowMs = SystemClock.elapsedRealtime()
 
             motion.update(dt, nowMs, activeConfig)
 
+            val touchParams = TouchEffects.paramsFrom(activeConfig, activeMeta)
             touchQueue.drainTo(
                 effects = touchEffects,
                 config = activeConfig,
@@ -414,15 +437,24 @@ class DepthWallpaperService : WallpaperService() {
                 offsetY = motion.offsetY,
                 screenAspect = activeRenderer.surfaceAspect,
                 imageAspect = activeRenderer.imageAspect,
+                wipeEnabled = activeConfig.hasWipeTouch(activeMeta),
+                burstEnabled = activeConfig.hasBurstTouch(activeMeta),
+                pointerEnabled = activeConfig.hasPointerTouch(activeMeta),
+                wipeDepth = activeConfig.floatValue("wipeDepth", activeMeta, TouchEffects.FROST_DEPTH),
+                burstDepth = activeConfig.floatValue("burstDepth", activeMeta, TouchEffects.FIREWORK_DEPTH),
+                pointerDepth = activeConfig.floatValue("touchDepth", activeMeta, TouchEffects.DEFAULT_TOUCH_DEPTH),
+                params = touchParams,
             )
-            if (touchEffects.update(dt, nowMs)) {
+            if (touchEffects.update(dt, nowMs, touchParams)) {
                 activeRenderer.uploadWipe(touchEffects.wipe)
             }
             touchEffects.copyBurstsTo(burstsBuffer)
+            touchEffects.copyTouchTo(touchBuffer, touchVelBuffer)
 
             val cal = Calendar.getInstance(localTimeZone)
             val fireworksStrength = TouchEffects.fireworksNow(activeConfig, cal)
-            val clockHands = if (activeConfig.clock > 0f) {
+            val clockEnabled = activeConfig.hasClockInput(activeMeta)
+            val clockHands = if (clockEnabled) {
                 val h = TouchEffects.clockHands(cal)
                 clockHandsBuffer[0] = h[0]
                 clockHandsBuffer[1] = h[1]
@@ -450,15 +482,17 @@ class DepthWallpaperService : WallpaperService() {
                 fireworksStrength = fireworksStrength,
                 bursts = burstsBuffer,
                 clockHands = clockHands,
+                touch = touchBuffer,
+                touchVel = touchVelBuffer,
             )
 
             val unlockRunning = visibleForMs < WallpaperConfig.UNLOCK_ZOOM_MS
-            val animated = activeConfig.hasAnimatedEffect(activeRenderer.shaderMetadata.animatedKeys)
+            val animated = activeConfig.hasAnimatedEffect(activeMeta.animatedKeys)
             return shaderChanged ||
                 packChanged ||
                 animated ||
                 fireworksStrength > 0f ||
-                activeConfig.clock > 0f ||
+                clockEnabled ||
                 activeConfig.autoSway ||
                 motion.isMoving ||
                 touchEffects.isAnimating ||

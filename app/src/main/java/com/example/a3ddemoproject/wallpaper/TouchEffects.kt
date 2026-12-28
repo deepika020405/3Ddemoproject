@@ -3,6 +3,7 @@ package com.example.a3ddemoproject.wallpaper
 import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
@@ -84,6 +85,15 @@ class TouchEffects {
 
     data class Point(val x: Float, val y: Float)
 
+    /** Per-pack / per-shader channel tuning resolved from `config.json` and `/api/shader`. */
+    data class Params(
+        val wipeRefreezeSec: Float = REFREEZE_SECONDS,
+        val wipeRadius: Float = FINGER,
+        val burstRiseSec: Float = FW_RISE,
+        val burstLifeSec: Float = FW_LIFE,
+        val burstChargeMs: Float = CHARGE_MS,
+    )
+
     /** `x, y` in image UV (v up); `age` `< 0` while charging; `size == 0` = unused. */
     data class Burst(
         var x: Float = 0f,
@@ -106,11 +116,23 @@ class TouchEffects {
     private var charge: Charge? = null
     private var nextSlot = 0
 
-    /** True while wiped frost is still refreezing or any firework is charging/active. */
-    val isAnimating: Boolean
-        get() = wiped || wipeDirty || charge != null || bursts.any { it.size > 0f }
+    // Live pointer state for `uTouch = (x, y, down, age)` and `uTouchVel = (vx, vy)`.
+    private var pointerSeen = false
+    private var pointerActive = false
+    private var pointerX = 0f
+    private var pointerY = 0f
+    private var pointerDown = 0f
+    private var pointerAge = 0f
+    private var pointerVelX = 0f
+    private var pointerVelY = 0f
+    private var pointerLastMs = 0L
 
-    /** Clears wiped frost and active bursts (call when switching packs). */
+    /** True while wiped frost is refreezing, a burst is active, or the live pointer is active/fading. */
+    val isAnimating: Boolean
+        get() = wiped || wipeDirty || charge != null || pointerActive || pointerSeen ||
+            bursts.any { it.size > 0f }
+
+    /** Clears wiped mask, active bursts, and live pointer (call when switching packs). */
     fun reset() {
         level.fill(0f)
         wipe.fill(0)
@@ -125,18 +147,20 @@ class TouchEffects {
             bursts[i].age = 0f
             bursts[i].size = 0f
         }
+        clearPointer()
     }
 
-    /** Finger on the glass at `p`: wipes from the last point to here. */
-    fun wipeTo(p: Point) {
+    /** Finger on the glass/trail layer at `p`: wipes from the last point to here. */
+    fun wipeTo(p: Point, radius: Float = FINGER) {
+        val safeRadius = radius.coerceIn(0.01f, 0.4f)
         val from = lastWipe ?: p
         val steps = max(
             1,
-            ceil(hypot(p.x - from.x, (p.y - from.y) * 2f) / (FINGER * 0.4f)).toInt(),
+            ceil(hypot(p.x - from.x, (p.y - from.y) * 2f) / (safeRadius * 0.4f)).toInt(),
         )
         for (i in 1..steps) {
             val t = i.toFloat() / steps.toFloat()
-            stamp(from.x + (p.x - from.x) * t, from.y + (p.y - from.y) * t)
+            stamp(from.x + (p.x - from.x) * t, from.y + (p.y - from.y) * t, safeRadius)
         }
         lastWipe = p
     }
@@ -145,7 +169,7 @@ class TouchEffects {
         lastWipe = null
     }
 
-    /** Finger down on the sky: a spark that grows while it is held. */
+    /** Finger down for a tap/hold burst slot. */
     fun startCharge(p: Point, nowMs: Long) {
         charge = Charge(at = p, sinceMs = nowMs, slot = nextSlot)
         nextSlot = (nextSlot + 1) % MAX_BURSTS
@@ -156,44 +180,97 @@ class TouchEffects {
     }
 
     /** Finger up: bursts right under the finger, bigger the longer it was held. */
-    fun releaseCharge(nowMs: Long) {
+    fun releaseCharge(nowMs: Long, params: Params = DEFAULT_PARAMS) {
         val c = charge ?: return
-        val held = ((nowMs - c.sinceMs).toFloat() / CHARGE_MS).coerceIn(0f, 1f)
+        val chargeMs = max(params.burstChargeMs, 1f)
+        val held = ((nowMs - c.sinceMs).toFloat() / chargeMs).coerceIn(0f, 1f)
         bursts[c.slot] = Burst(
             x = c.at.x,
             y = c.at.y,
-            age = FW_RISE,
+            age = max(0f, params.burstRiseSec),
             size = MIN_SIZE + (MAX_SIZE - MIN_SIZE) * held,
         )
         charge = null
     }
 
-    /** Touch cancelled by the launcher/system gesture: leaves no spark hanging. */
+    /** Live pointer down (`uTouch = (x, y, 1, 0)`). */
+    fun pointerDown(p: Point, nowMs: Long) {
+        pointerSeen = true
+        pointerActive = true
+        pointerX = p.x
+        pointerY = p.y
+        pointerDown = 1f
+        pointerAge = 0f
+        pointerVelX = 0f
+        pointerVelY = 0f
+        pointerLastMs = nowMs
+    }
+
+    /** Live pointer move: updates position and smoothed UV/s velocity (`uTouchVel`). */
+    fun pointerMove(p: Point, nowMs: Long) {
+        if (!pointerActive) {
+            pointerDown(p, nowMs)
+            return
+        }
+        val dtSec = if (nowMs > pointerLastMs) (nowMs - pointerLastMs).toFloat() / 1000f else 0f
+        if (dtSec > 0.001f) {
+            val rawVx = ((p.x - pointerX) / dtSec).coerceIn(-MAX_POINTER_VEL, MAX_POINTER_VEL)
+            val rawVy = ((p.y - pointerY) / dtSec).coerceIn(-MAX_POINTER_VEL, MAX_POINTER_VEL)
+            pointerVelX += (rawVx - pointerVelX) * POINTER_VEL_SMOOTH
+            pointerVelY += (rawVy - pointerVelY) * POINTER_VEL_SMOOTH
+            pointerLastMs = nowMs
+        }
+        pointerX = p.x
+        pointerY = p.y
+    }
+
+    /** Live pointer up: keeps last position while `age` runs from 0 for smooth fade-out. */
+    fun pointerUp() {
+        if (!pointerActive) return
+        pointerActive = false
+        pointerDown = 0f
+        pointerAge = 0f
+    }
+
+    /** Touch cancelled by the launcher/system gesture: leaves no spark or glow hanging. */
     fun cancel() {
         charge?.let { bursts[it.slot].size = 0f }
         charge = null
         lastWipe = null
+        clearPointer()
     }
 
     /**
      * Call once per frame. Returns true when [wipe] changed (or needs initial upload)
      * and must be uploaded to `uWipe`.
      */
-    fun update(dt: Float, nowMs: Long): Boolean {
+    fun update(dt: Float, nowMs: Long, params: Params = DEFAULT_PARAMS): Boolean {
         val activeCharge = charge
+        val chargeMs = max(params.burstChargeMs, 1f)
+        val totalLife = max(0f, params.burstRiseSec) + max(0.05f, params.burstLifeSec)
         for (i in bursts.indices) {
             val b = bursts[i]
             if (activeCharge != null && activeCharge.slot == i) {
-                val held = ((nowMs - activeCharge.sinceMs).toFloat() / CHARGE_MS).coerceIn(0f, 1f)
+                val held = ((nowMs - activeCharge.sinceMs).toFloat() / chargeMs).coerceIn(0f, 1f)
                 b.x = activeCharge.at.x
                 b.y = activeCharge.at.y
                 b.age = -0.05f - 0.95f * held
                 b.size = 1f
             } else if (b.size > 0f) {
                 b.age += dt
-                if (b.age > FW_RISE + FW_LIFE) {
+                if (b.age > totalLife) {
                     b.size = 0f
                 }
+            }
+        }
+
+        if (pointerActive || pointerSeen) {
+            pointerAge += dt
+            val velDecay = exp(-dt * POINTER_VEL_DECAY)
+            pointerVelX *= velDecay
+            pointerVelY *= velDecay
+            if (!pointerActive && pointerAge > POINTER_FADE_SECONDS) {
+                clearPointer()
             }
         }
 
@@ -206,7 +283,7 @@ class TouchEffects {
         }
 
         var any = false
-        val drop = dt / REFREEZE_SECONDS
+        val drop = dt / max(0.1f, params.wipeRefreezeSec)
         for (i in level.indices) {
             val v = level[i]
             if (v <= 0f) {
@@ -235,19 +312,41 @@ class TouchEffects {
         }
     }
 
-    private fun stamp(x: Float, y: Float) {
+    /** Writes `uTouch` `(x, y, down, age)` and `uTouchVel` `(vx, vy)`. */
+    fun copyTouchTo(outTouch: FloatArray, outVel: FloatArray) {
+        outTouch[0] = pointerX
+        outTouch[1] = pointerY
+        outTouch[2] = pointerDown
+        outTouch[3] = pointerAge
+        outVel[0] = pointerVelX
+        outVel[1] = pointerVelY
+    }
+
+    private fun clearPointer() {
+        pointerSeen = false
+        pointerActive = false
+        pointerX = 0f
+        pointerY = 0f
+        pointerDown = 0f
+        pointerAge = 0f
+        pointerVelX = 0f
+        pointerVelY = 0f
+        pointerLastMs = 0L
+    }
+
+    private fun stamp(x: Float, y: Float, radius: Float) {
         wiped = true
         wipeDirty = true
-        val x0 = max(0, floor((x - FINGER) * WIPE_W).toInt())
-        val x1 = min(WIPE_W - 1, ceil((x + FINGER) * WIPE_W).toInt())
-        val y0 = max(0, floor((y - FINGER / 2f) * WIPE_H).toInt())
-        val y1 = min(WIPE_H - 1, ceil((y + FINGER / 2f) * WIPE_H).toInt())
+        val x0 = max(0, floor((x - radius) * WIPE_W).toInt())
+        val x1 = min(WIPE_W - 1, ceil((x + radius) * WIPE_W).toInt())
+        val y0 = max(0, floor((y - radius / 2f) * WIPE_H).toInt())
+        val y1 = min(WIPE_H - 1, ceil((y + radius / 2f) * WIPE_H).toInt())
         for (j in y0..y1) {
             val dy = ((j + 0.5f) / WIPE_H - y) * 2f
             val row = j * WIPE_W
             for (i in x0..x1) {
                 val dx = (i + 0.5f) / WIPE_W - x
-                val d = hypot(dx, dy) / FINGER
+                val d = hypot(dx, dy) / radius
                 val v = ((1f - d) * 2.5f).coerceIn(0f, 1f)
                 if (v > level[row + i]) {
                     level[row + i] = v
@@ -271,7 +370,29 @@ class TouchEffects {
 
         const val FROST_DEPTH = 0.65f
         const val FIREWORK_DEPTH = 0.02f
+        const val DEFAULT_TOUCH_DEPTH = 0.5f
         const val MIDNIGHT_MINUTES = 5
+
+        const val POINTER_FADE_SECONDS = 3f
+        private const val POINTER_VEL_DECAY = 8f
+        private const val POINTER_VEL_SMOOTH = 0.5f
+        private const val MAX_POINTER_VEL = 10f
+
+        val DEFAULT_PARAMS = Params()
+
+        /** Builds channel tuning params from pack `config.json` over `/api/shader` defaults. */
+        fun paramsFrom(config: WallpaperConfig, metadata: ShaderMetadata): Params = Params(
+            wipeRefreezeSec = config.floatValue("wipeRefreezeSec", metadata, REFREEZE_SECONDS)
+                .coerceAtLeast(0.1f),
+            wipeRadius = config.floatValue("wipeRadius", metadata, FINGER)
+                .coerceIn(0.01f, 0.4f),
+            burstRiseSec = config.floatValue("burstRiseSec", metadata, FW_RISE)
+                .coerceAtLeast(0f),
+            burstLifeSec = config.floatValue("burstLifeSec", metadata, FW_LIFE)
+                .coerceAtLeast(0.1f),
+            burstChargeMs = config.floatValue("burstChargeMs", metadata, CHARGE_MS)
+                .coerceAtLeast(100f),
+        )
 
         /**
          * Image point at `depth` under a touch at `(sx, sy)` (`0..1` from top-left).
@@ -335,7 +456,7 @@ class TouchInputQueue {
 
     sealed interface Event {
         data class Down(val sx: Float, val sy: Float, val atMs: Long) : Event
-        data class Move(val sx: Float, val sy: Float) : Event
+        data class Move(val sx: Float, val sy: Float, val atMs: Long = 0L) : Event
         data class Up(val atMs: Long) : Event
         data object Cancel : Event
     }
@@ -351,6 +472,7 @@ class TouchInputQueue {
         queue.clear()
     }
 
+    /** Backwards-compatible overload using bundled defaults. */
     fun drainTo(
         effects: TouchEffects,
         config: WallpaperConfig,
@@ -359,6 +481,38 @@ class TouchInputQueue {
         screenAspect: Float,
         imageAspect: Float,
     ) {
+        drainTo(
+            effects = effects,
+            config = config,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            screenAspect = screenAspect,
+            imageAspect = imageAspect,
+            wipeEnabled = config.frost > 0f,
+            burstEnabled = config.fireworks > 0f,
+            pointerEnabled = false,
+            wipeDepth = TouchEffects.FROST_DEPTH,
+            burstDepth = TouchEffects.FIREWORK_DEPTH,
+            pointerDepth = TouchEffects.DEFAULT_TOUCH_DEPTH,
+            params = TouchEffects.DEFAULT_PARAMS,
+        )
+    }
+
+    fun drainTo(
+        effects: TouchEffects,
+        config: WallpaperConfig,
+        offsetX: Float,
+        offsetY: Float,
+        screenAspect: Float,
+        imageAspect: Float,
+        wipeEnabled: Boolean,
+        burstEnabled: Boolean,
+        pointerEnabled: Boolean,
+        wipeDepth: Float,
+        burstDepth: Float,
+        pointerDepth: Float,
+        params: TouchEffects.Params,
+    ) {
         val batch = synchronized(lock) {
             if (queue.isEmpty()) return
             ArrayList(queue).also { queue.clear() }
@@ -366,26 +520,42 @@ class TouchInputQueue {
         for (event in batch) {
             when (event) {
                 is Event.Down -> {
-                    if (config.frost > 0f) {
+                    if (wipeEnabled) {
                         effects.wipeTo(
                             TouchEffects.touchToImage(
                                 event.sx,
                                 event.sy,
-                                TouchEffects.FROST_DEPTH,
+                                wipeDepth,
                                 offsetX,
                                 offsetY,
                                 screenAspect,
                                 imageAspect,
                                 config,
                             ),
+                            radius = params.wipeRadius,
                         )
                     }
-                    if (config.fireworks > 0f) {
+                    if (burstEnabled) {
                         effects.startCharge(
                             TouchEffects.touchToImage(
                                 event.sx,
                                 event.sy,
-                                TouchEffects.FIREWORK_DEPTH,
+                                burstDepth,
+                                offsetX,
+                                offsetY,
+                                screenAspect,
+                                imageAspect,
+                                config,
+                            ),
+                            event.atMs,
+                        )
+                    }
+                    if (pointerEnabled) {
+                        effects.pointerDown(
+                            TouchEffects.touchToImage(
+                                event.sx,
+                                event.sy,
+                                pointerDepth,
                                 offsetX,
                                 offsetY,
                                 screenAspect,
@@ -397,12 +567,27 @@ class TouchInputQueue {
                     }
                 }
                 is Event.Move -> {
-                    if (config.frost > 0f) {
+                    if (wipeEnabled) {
                         effects.wipeTo(
                             TouchEffects.touchToImage(
                                 event.sx,
                                 event.sy,
-                                TouchEffects.FROST_DEPTH,
+                                wipeDepth,
+                                offsetX,
+                                offsetY,
+                                screenAspect,
+                                imageAspect,
+                                config,
+                            ),
+                            radius = params.wipeRadius,
+                        )
+                    }
+                    if (burstEnabled) {
+                        effects.moveCharge(
+                            TouchEffects.touchToImage(
+                                event.sx,
+                                event.sy,
+                                burstDepth,
                                 offsetX,
                                 offsetY,
                                 screenAspect,
@@ -411,24 +596,26 @@ class TouchInputQueue {
                             ),
                         )
                     }
-                    if (config.fireworks > 0f) {
-                        effects.moveCharge(
+                    if (pointerEnabled) {
+                        effects.pointerMove(
                             TouchEffects.touchToImage(
                                 event.sx,
                                 event.sy,
-                                TouchEffects.FIREWORK_DEPTH,
+                                pointerDepth,
                                 offsetX,
                                 offsetY,
                                 screenAspect,
                                 imageAspect,
                                 config,
                             ),
+                            event.atMs,
                         )
                     }
                 }
                 is Event.Up -> {
                     effects.endWipe()
-                    effects.releaseCharge(event.atMs)
+                    effects.releaseCharge(event.atMs, params)
+                    effects.pointerUp()
                 }
                 Event.Cancel -> effects.cancel()
             }

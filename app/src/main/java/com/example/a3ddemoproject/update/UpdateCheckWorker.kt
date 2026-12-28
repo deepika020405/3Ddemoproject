@@ -65,6 +65,7 @@ class UpdateCheckWorker(
         val shouldCheckPacks: Boolean
         val shouldCheckShader: Boolean
         val shouldCheckUpdate: Boolean
+        var serverSaysNoNewer = false
         var syncStateEtagToSave: String? = null
         var packsVersionToSave: String? = null
         var shaderVersionToSave: String? = null
@@ -92,6 +93,7 @@ class UpdateCheckWorker(
                 shouldCheckPacks = appUpgraded || state.packsVersion == null || state.packsVersion != savedPacksVersion
                 shouldCheckShader = appUpgraded || (state.shaderVersion != null && state.shaderVersion != savedShaderVersion)
                 val remoteNewer = state.appVersionCode != null && state.appVersionCode > BuildConfig.VERSION_CODE
+                serverSaysNoNewer = !remoteNewer
                 val pendingDue = pendingNotBeforeMs != null &&
                     SyncStateChecker.isPastNotBefore(pendingNotBeforeMs, nowMs)
                 shouldCheckUpdate = remoteNewer || pendingDue
@@ -120,140 +122,56 @@ class UpdateCheckWorker(
             packsSucceeded = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
                 syncResult.status != PackSyncManager.SyncStatus.PARTIAL_FAILURE
             if (syncResult.newPackIds.isNotEmpty()) {
-                val lastNotifiedPacksVersion = prefs.getString(KEY_LAST_NOTIFIED_PACKS_VERSION, null)
-                val samePacksVersion = packsVersionToSave != null &&
-                    packsVersionToSave == lastNotifiedPacksVersion
-                if (!samePacksVersion) {
-                    val notified = prefs.getStringSet(KEY_NOTIFIED_PACK_IDS, emptySet()).orEmpty()
-                    val unseen = syncResult.newPackIds.filter { it !in notified }
-                    if (unseen.isNotEmpty()) {
-                        val count = unseen.size
-                        val message = if (count == 1) {
-                            "1 new 3D wallpaper is ready to preview."
-                        } else {
-                            "$count new 3D wallpapers are ready to preview."
-                        }
-                        showNotification(
-                            id = NOTIFICATION_ID_PACKS,
-                            channelId = WALLPAPER_CHANNEL_ID,
-                            title = "New Auradepth wallpapers",
-                            body = message,
-                        )
-                        prefs.edit()
-                            .putStringSet(KEY_NOTIFIED_PACK_IDS, notified + unseen)
-                            .apply {
-                                if (packsVersionToSave != null) {
-                                    putString(KEY_LAST_NOTIFIED_PACKS_VERSION, packsVersionToSave)
-                                }
-                            }
-                            .apply()
-                    }
-                }
+                notifyNewPacks(
+                    context = applicationContext,
+                    newPackIds = syncResult.newPackIds,
+                    packsVersion = packsVersionToSave,
+                )
             }
             if (packsSucceeded && packsVersionToSave != null) {
                 prefs.edit().putString(KEY_LAST_PACKS_VERSION, packsVersionToSave).apply()
             }
         }
 
+        var updateCheckSucceeded = true
         if (shouldCheckUpdate) {
             val updateInfo = AppUpdateChecker.check()
             if (updateInfo != null) {
-                val lastVersionCode = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, -1)
-                if (updateInfo.versionCode > lastVersionCode) {
-                    val effectiveNotBefore = updateInfo.notBeforeMs ?: fallbackNotBeforeMs
-                    if (SyncStateChecker.isPastNotBefore(effectiveNotBefore, nowMs)) {
-                        val sizeSuffix = updateInfo.apkSize?.let { " ($it)" }.orEmpty()
-                        showNotification(
-                            id = NOTIFICATION_ID_APP_UPDATE,
-                            channelId = APP_UPDATE_CHANNEL_ID,
-                            title = "Auradepth ${updateInfo.versionName} available$sizeSuffix",
-                            body = updateInfo.releaseNotes?.lineSequence()?.firstOrNull()
-                                ?: "Tap to open Auradepth and download the update.",
-                            openUpdateDialog = true,
-                            downloadUrl = updateInfo.apkUrl,
-                        )
-                        prefs.edit()
-                            .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, updateInfo.versionCode)
-                            .remove(KEY_PENDING_UPDATE_NOT_BEFORE)
-                            .apply()
-                    } else if (effectiveNotBefore != null) {
-                        prefs.edit()
-                            .putLong(KEY_PENDING_UPDATE_NOT_BEFORE, effectiveNotBefore)
-                            .apply()
-                        scheduleDeferredNotify(
-                            context = applicationContext,
-                            delayMs = (effectiveNotBefore - nowMs).coerceAtLeast(1_000L),
-                        )
-                    }
-                } else {
-                    prefs.edit().remove(KEY_PENDING_UPDATE_NOT_BEFORE).apply()
-                }
+                handleAppUpdateNotification(
+                    context = applicationContext,
+                    updateInfo = updateInfo,
+                    fallbackNotBeforeMs = fallbackNotBeforeMs,
+                    nowMs = nowMs,
+                )
+            } else if (fallbackNotBeforeMs != null && !SyncStateChecker.isPastNotBefore(fallbackNotBeforeMs, nowMs)) {
+                // AppUpdateChecker returned null before notBefore (transient error or still unpublished).
+                recordPendingUpdateNotBefore(applicationContext, fallbackNotBeforeMs)
+                scheduleDeferredNotify(
+                    context = applicationContext,
+                    delayMs = (fallbackNotBeforeMs - nowMs).coerceAtLeast(1_000L),
+                )
+            } else if (serverSaysNoNewer) {
+                clearPendingUpdateNotBefore(applicationContext)
             } else {
-                prefs.edit().remove(KEY_PENDING_UPDATE_NOT_BEFORE).apply()
+                // Transient failure or /api/sync-state unavailable: keep pendingNotBeforeMs intact and retry.
+                if (pendingNotBeforeMs != null || fallbackNotBeforeMs != null) {
+                    updateCheckSucceeded = false
+                }
             }
         }
 
-        if (packsSucceeded && shaderSucceeded) {
+        if (packsSucceeded && shaderSucceeded && updateCheckSucceeded) {
             prefs.edit().apply {
                 if (syncStateEtagToSave != null) putString(KEY_SYNC_STATE_ETAG, syncStateEtagToSave)
                 putInt(KEY_LAST_APP_VERSION_CODE, BuildConfig.VERSION_CODE)
             }.apply()
         }
 
-        return if ((!packsSucceeded || !shaderSucceeded) && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+        return if ((!packsSucceeded || !shaderSucceeded || !updateCheckSucceeded) && runAttemptCount < MAX_RETRY_ATTEMPTS) {
             Result.retry()
         } else {
             Result.success()
         }
-    }
-
-    private fun showNotification(
-        id: Int,
-        channelId: String,
-        title: String,
-        body: String,
-        openUpdateDialog: Boolean = false,
-        downloadUrl: String? = null,
-    ) {
-        if (!canPostNotifications(applicationContext)) return
-        ensureChannel(applicationContext)
-
-        val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (openUpdateDialog) {
-                putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
-            }
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            applicationContext,
-            id,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val builder = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(R.drawable.ic_stat_auradepth)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-
-        if (!downloadUrl.isNullOrBlank() && downloadUrl.startsWith("https://")) {
-            val downloadIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            val downloadPendingIntent = PendingIntent.getActivity(
-                applicationContext,
-                NOTIFICATION_ID_APP_UPDATE_DOWNLOAD,
-                downloadIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            builder.addAction(0, "Download", downloadPendingIntent)
-        }
-
-        NotificationManagerCompat.from(applicationContext).notify(id, builder.build())
     }
 
     companion object {
@@ -330,6 +248,156 @@ class UpdateCheckWorker(
                 .edit()
                 .putLong(KEY_LAST_FOREGROUND_CHECK_MS, nowMs)
                 .apply()
+        }
+
+        /** Posts the new-wallpaper notification once per unseen pack ID / packsVersion. */
+        fun notifyNewPacks(
+            context: Context,
+            newPackIds: List<String>,
+            packsVersion: String?,
+        ) {
+            if (newPackIds.isEmpty()) return
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastNotifiedPacksVersion = prefs.getString(KEY_LAST_NOTIFIED_PACKS_VERSION, null)
+            val samePacksVersion = packsVersion != null && packsVersion == lastNotifiedPacksVersion
+            if (samePacksVersion) return
+
+            val notified = prefs.getStringSet(KEY_NOTIFIED_PACK_IDS, emptySet()).orEmpty()
+            val unseen = newPackIds.filter { it !in notified }
+            if (unseen.isEmpty()) return
+
+            val count = unseen.size
+            val message = if (count == 1) {
+                "1 new 3D wallpaper is ready to preview."
+            } else {
+                "$count new 3D wallpapers are ready to preview."
+            }
+            showNotification(
+                context = context,
+                id = NOTIFICATION_ID_PACKS,
+                channelId = WALLPAPER_CHANNEL_ID,
+                title = "New Auradepth wallpapers",
+                body = message,
+            )
+            prefs.edit()
+                .putStringSet(KEY_NOTIFIED_PACK_IDS, notified + unseen)
+                .apply {
+                    if (packsVersion != null) {
+                        putString(KEY_LAST_NOTIFIED_PACKS_VERSION, packsVersion)
+                    }
+                }
+                .apply()
+        }
+
+        /** Shows or defers an app-update notification according to `notBefore`. */
+        fun handleAppUpdateNotification(
+            context: Context,
+            updateInfo: AppUpdateInfo,
+            fallbackNotBeforeMs: Long?,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastVersionCode = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, -1)
+            if (updateInfo.versionCode > lastVersionCode) {
+                val effectiveNotBefore = updateInfo.notBeforeMs ?: fallbackNotBeforeMs
+                if (SyncStateChecker.isPastNotBefore(effectiveNotBefore, nowMs)) {
+                    val sizeSuffix = updateInfo.apkSize?.let { " ($it)" }.orEmpty()
+                    showNotification(
+                        context = context,
+                        id = NOTIFICATION_ID_APP_UPDATE,
+                        channelId = APP_UPDATE_CHANNEL_ID,
+                        title = "Auradepth ${updateInfo.versionName} available$sizeSuffix",
+                        body = updateInfo.releaseNotes?.lineSequence()?.firstOrNull()
+                            ?: "Tap to open Auradepth and download the update.",
+                        openUpdateDialog = true,
+                        downloadUrl = updateInfo.apkUrl,
+                    )
+                    prefs.edit()
+                        .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, updateInfo.versionCode)
+                        .remove(KEY_PENDING_UPDATE_NOT_BEFORE)
+                        .apply()
+                } else if (effectiveNotBefore != null) {
+                    recordPendingUpdateNotBefore(context, effectiveNotBefore)
+                    scheduleDeferredNotify(
+                        context = context,
+                        delayMs = (effectiveNotBefore - nowMs).coerceAtLeast(1_000L),
+                    )
+                }
+            } else {
+                clearPendingUpdateNotBefore(context)
+            }
+        }
+
+        fun markUpdateVersionNotified(context: Context, versionCode: Int) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, versionCode)
+                .remove(KEY_PENDING_UPDATE_NOT_BEFORE)
+                .apply()
+        }
+
+        fun recordPendingUpdateNotBefore(context: Context, notBeforeMs: Long) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_PENDING_UPDATE_NOT_BEFORE, notBeforeMs)
+                .apply()
+        }
+
+        fun clearPendingUpdateNotBefore(context: Context) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PENDING_UPDATE_NOT_BEFORE)
+                .apply()
+        }
+
+        private fun showNotification(
+            context: Context,
+            id: Int,
+            channelId: String,
+            title: String,
+            body: String,
+            openUpdateDialog: Boolean = false,
+            downloadUrl: String? = null,
+        ) {
+            if (!canPostNotifications(context)) return
+            ensureChannel(context)
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (openUpdateDialog) {
+                    putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
+                }
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                id,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val builder = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_auradepth)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+
+            if (!downloadUrl.isNullOrBlank() && downloadUrl.startsWith("https://")) {
+                val downloadIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                val downloadPendingIntent = PendingIntent.getActivity(
+                    context,
+                    NOTIFICATION_ID_APP_UPDATE_DOWNLOAD,
+                    downloadIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(0, "Download", downloadPendingIntent)
+            }
+
+            NotificationManagerCompat.from(context).notify(id, builder.build())
         }
 
         fun savedSyncStateEtag(context: Context): String? =

@@ -44,6 +44,8 @@ class DepthRenderer(context: Context) {
     private var supportsMipmaps = false
 
     private var activeShaderVersion: String = ""
+
+    @Volatile
     private var activeMetadata: ShaderMetadata = ShaderMetadata.bundled()
 
     @Volatile
@@ -93,6 +95,8 @@ class DepthRenderer(context: Context) {
     private var uWipe = -1
     private var uFireworks = -1
     private var uBursts = -1
+    private var uTouch = -1
+    private var uTouchVel = -1
     private var uClockHands = -1
     private var uStress = -1
 
@@ -210,6 +214,8 @@ class DepthRenderer(context: Context) {
         uBursts = GLES20.glGetUniformLocation(program, "uBursts").let { loc ->
             if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uBursts[0]")
         }
+        uTouch = GLES20.glGetUniformLocation(program, "uTouch")
+        uTouchVel = GLES20.glGetUniformLocation(program, "uTouchVel")
         uClockHands = GLES20.glGetUniformLocation(program, "uClockHands")
         uStress = GLES20.glGetUniformLocation(program, "uStress")
         activeUniforms = discoverUniforms(program)
@@ -379,6 +385,8 @@ class DepthRenderer(context: Context) {
         fireworksStrength: Float = config.fireworks,
         bursts: FloatArray = EMPTY_BURSTS,
         clockHands: FloatArray = EMPTY_CLOCK_HANDS,
+        touch: FloatArray = EMPTY_TOUCH,
+        touchVel: FloatArray = EMPTY_TOUCH_VEL,
     ) {
         if (!isReady) {
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -423,6 +431,12 @@ class DepthRenderer(context: Context) {
         GLES20.glUniform1f(uFireworks, fireworksStrength)
         if (uBursts >= 0) {
             GLES20.glUniform4fv(uBursts, TouchEffects.MAX_BURSTS, bursts, 0)
+        }
+        if (uTouch >= 0) {
+            GLES20.glUniform4f(uTouch, touch[0], touch[1], touch[2], touch[3])
+        }
+        if (uTouchVel >= 0) {
+            GLES20.glUniform2f(uTouchVel, touchVel[0], touchVel[1])
         }
         GLES20.glUniform3f(uClockHands, clockHands[0], clockHands[1], clockHands[2])
         // Preview-only debug view in the web app; always off here (CLAUDE.md section 4).
@@ -683,6 +697,8 @@ class DepthRenderer(context: Context) {
         const val BLUR_MAX_WIDTH = 32
 
         val EMPTY_BURSTS = FloatArray(TouchEffects.MAX_BURSTS * 4)
+        val EMPTY_TOUCH = FloatArray(4)
+        val EMPTY_TOUCH_VEL = FloatArray(2)
         val EMPTY_CLOCK_HANDS = FloatArray(3)
 
         /** Full-screen quad as a triangle strip. */

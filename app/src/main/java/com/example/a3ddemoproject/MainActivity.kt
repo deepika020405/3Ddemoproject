@@ -318,6 +318,7 @@ private fun DepthWallpaperApp(
         var etagToSave: String? = null
         var packsVersionToSave: String? = null
         var shaderVersionToSave: String? = null
+        var fallbackNotBeforeMs: Long? = null
 
         when (val stateResult = SyncStateChecker.fetch(etag = savedEtag)) {
             is SyncStateResult.NotConfigured -> {
@@ -338,6 +339,7 @@ private fun DepthWallpaperApp(
                 etagToSave = stateResult.etag
                 packsVersionToSave = state.packsVersion
                 shaderVersionToSave = state.shaderVersion
+                fallbackNotBeforeMs = state.notBeforeMs
                 shouldCheckPacks = appUpgraded || state.packsVersion == null || state.packsVersion != savedPacksVersion
                 shouldCheckShader = appUpgraded || (state.shaderVersion != null && state.shaderVersion != savedShaderVersion)
                 shouldCheckUpdate = state.appVersionCode != null &&
@@ -348,11 +350,24 @@ private fun DepthWallpaperApp(
             }
         }
 
-        if (shouldCheckPacks) {
+        // Only advance the shared sync-state ETag after all checked branches succeed so
+        // foreground checks never swallow notifications or mask a failed sync.
+        var packsOk = !shouldCheckPacks
+        var shaderOk = !shouldCheckShader
+        var updateOk = !shouldCheckUpdate
+
+        val packsJob = if (shouldCheckPacks) {
             launch {
                 val syncResult = PackSyncManager.sync(context)
-                val packsOk = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
+                packsOk = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
                     syncResult.status != PackSyncManager.SyncStatus.PARTIAL_FAILURE
+                if (syncResult.newPackIds.isNotEmpty()) {
+                    UpdateCheckWorker.notifyNewPacks(
+                        context = context,
+                        newPackIds = syncResult.newPackIds,
+                        packsVersion = packsVersionToSave,
+                    )
+                }
                 if (syncResult.changed || appUpgraded) {
                     val refreshed = withContext(Dispatchers.IO) {
                         WallpaperPacks.invalidateCache()
@@ -360,43 +375,71 @@ private fun DepthWallpaperApp(
                     }
                     packs = refreshed
                 }
-                if (packsOk) {
+                if (packsOk && packsVersionToSave != null) {
                     UpdateCheckWorker.saveSyncStateSnapshot(
                         context = context,
-                        etag = etagToSave,
+                        etag = null,
                         packsVersion = packsVersionToSave,
                     )
                 }
             }
+        } else {
+            null
         }
-        if (shouldCheckShader) {
+        val shaderJob = if (shouldCheckShader) {
             launch {
                 val shaderResult = ShaderSyncManager.sync(context)
-                val shaderOk = shaderResult.status != ShaderSyncManager.SyncStatus.ERROR &&
+                shaderOk = shaderResult.status != ShaderSyncManager.SyncStatus.ERROR &&
                     shaderResult.status != ShaderSyncManager.SyncStatus.HASH_MISMATCH
-                if (shaderOk) {
+                if (shaderOk && shaderVersionToSave != null) {
                     UpdateCheckWorker.saveSyncStateSnapshot(
                         context = context,
-                        etag = etagToSave,
+                        etag = null,
                         packsVersion = null,
                         shaderVersion = shaderVersionToSave,
                     )
                 }
             }
+        } else {
+            null
         }
-        if (shouldCheckUpdate) {
+        val updateJob = if (shouldCheckUpdate) {
             launch {
                 val info = AppUpdateChecker.check()
                 val nowMs = System.currentTimeMillis()
-                if (info != null &&
-                    SyncStateChecker.isPastNotBefore(info.notBeforeMs, nowMs) &&
-                    (info.forceUpdate || info.versionCode != dismissedUpdateCode)
-                ) {
-                    pendingUpdate = info
+                if (info != null) {
+                    val effectiveNotBefore = info.notBeforeMs ?: fallbackNotBeforeMs
+                    if (SyncStateChecker.isPastNotBefore(effectiveNotBefore, nowMs)) {
+                        UpdateCheckWorker.markUpdateVersionNotified(context, info.versionCode)
+                        if (info.forceUpdate || info.versionCode != dismissedUpdateCode) {
+                            pendingUpdate = info
+                        }
+                    } else if (effectiveNotBefore != null) {
+                        UpdateCheckWorker.recordPendingUpdateNotBefore(context, effectiveNotBefore)
+                        UpdateCheckWorker.scheduleDeferredNotify(
+                            context = context,
+                            delayMs = (effectiveNotBefore - nowMs).coerceAtLeast(1_000L),
+                        )
+                    }
+                    updateOk = true
+                } else if (fallbackNotBeforeMs != null && !SyncStateChecker.isPastNotBefore(fallbackNotBeforeMs, nowMs)) {
+                    UpdateCheckWorker.recordPendingUpdateNotBefore(context, fallbackNotBeforeMs)
+                    UpdateCheckWorker.scheduleDeferredNotify(
+                        context = context,
+                        delayMs = (fallbackNotBeforeMs - nowMs).coerceAtLeast(1_000L),
+                    )
+                    updateOk = true
+                } else {
+                    updateOk = false
                 }
             }
+        } else {
+            null
         }
-        if (!shouldCheckPacks && !shouldCheckShader && !shouldCheckUpdate && etagToSave != null) {
+        packsJob?.join()
+        shaderJob?.join()
+        updateJob?.join()
+        if (packsOk && shaderOk && updateOk) {
             UpdateCheckWorker.saveSyncStateSnapshot(
                 context = context,
                 etag = etagToSave,

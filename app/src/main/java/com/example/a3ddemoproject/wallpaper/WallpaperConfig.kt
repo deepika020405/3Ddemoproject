@@ -211,6 +211,37 @@ data class WallpaperConfig(
     val hasInteractiveTouch: Boolean
         get() = frost > 0f || fireworks > 0f
 
+    /** True when any key in [keys] has a positive numeric value (typed field or dynamic extra). */
+    fun hasAnyPositive(keys: Set<String>): Boolean {
+        for (key in keys) {
+            val v = numericValue(key) ?: continue
+            if (v > 0f) return true
+        }
+        return false
+    }
+
+    /** True when any wipe-channel key declared by `/api/shader` is enabled in this config. */
+    fun hasWipeTouch(metadata: ShaderMetadata): Boolean = hasAnyPositive(metadata.wipeKeys)
+
+    /** True when any burst-channel key declared by `/api/shader` is enabled in this config. */
+    fun hasBurstTouch(metadata: ShaderMetadata): Boolean = hasAnyPositive(metadata.burstKeys)
+
+    /** True when any live-pointer key declared by `/api/shader` is enabled in this config. */
+    fun hasPointerTouch(metadata: ShaderMetadata): Boolean = hasAnyPositive(metadata.touchKeys)
+
+    /** True when any clock-input key declared by `/api/shader` is enabled in this config. */
+    fun hasClockInput(metadata: ShaderMetadata): Boolean = hasAnyPositive(metadata.clockKeys)
+
+    /** True when any interactive touch channel declared by `/api/shader` is enabled. */
+    fun hasInteractiveTouch(metadata: ShaderMetadata): Boolean =
+        hasWipeTouch(metadata) || hasBurstTouch(metadata) || hasPointerTouch(metadata)
+
+    /** Resolves a tuning float: pack config value -> shader metadata default -> hardcoded fallback. */
+    fun floatValue(key: String, metadata: ShaderMetadata, fallback: Float): Float {
+        val v = numericValue(key) ?: metadata.defaults[key] ?: fallback
+        return if (v.isFinite()) v else fallback
+    }
+
     /** `uFit`: 1 = smart, 0 = cover. */
     val fitUniform: Float get() = if (smartFit) 1f else 0f
 
