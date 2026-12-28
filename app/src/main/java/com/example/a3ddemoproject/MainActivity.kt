@@ -549,15 +549,31 @@ private fun DepthWallpaperApp(
 
     val categories = remember(packs) { WallpaperPacks.groupedByCategory(packs) }
 
-    var selectedPackId by remember { mutableStateOf(store.selectedPackId) }
-    var tunedPackIds by remember(packs) {
-        mutableStateOf(packs.filter { store.hasOverride(it.id) }.map { it.id }.toSet())
-    }
     // Saveable, so rotating the phone doesn't throw you back to the folder list.
     var openCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var openPackId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeTabName by rememberSaveable { mutableStateOf(MainTab.WALLPAPERS.name) }
     val activeTab = MainTab.valueOf(activeTabName)
+
+    var selectedPackId by remember { mutableStateOf(store.selectedPackId) }
+    var isAuradepthLive by remember { mutableStateOf(false) }
+    LaunchedEffect(resumeCheckTick, openPackId) {
+        val activeNow = withContext(Dispatchers.IO) {
+            WallpaperClearHelper.isAuradepthActive(context)
+        }
+        isAuradepthLive = activeNow
+        // Some OEM wallpaper pickers commit the new wallpaper shortly after returning to the app.
+        if (!activeNow) {
+            kotlinx.coroutines.delay(500L)
+            isAuradepthLive = withContext(Dispatchers.IO) {
+                WallpaperClearHelper.isAuradepthActive(context)
+            }
+        }
+    }
+    val livePackId = if (isAuradepthLive) selectedPackId else null
+    var tunedPackIds by remember(packs) {
+        mutableStateOf(packs.filter { store.hasOverride(it.id) }.map { it.id }.toSet())
+    }
 
     fun handleSignOut() {
         val toSignOut = currentSession
@@ -698,7 +714,7 @@ private fun DepthWallpaperApp(
                 GalleryScreen(
                     categories = categories,
                     openCategory = openCategory,
-                    selectedPackId = selectedPackId,
+                    selectedPackId = livePackId,
                     tunedPackIds = tunedPackIds,
                     likeCounts = likeCounts,
                     userReactions = reactionSnapshot.userReactions,
@@ -739,7 +755,7 @@ private fun DepthWallpaperApp(
         pack = pack,
         initialConfig = initialConfig,
         shippedConfig = shippedConfig,
-        isLive = pack.id == selectedPackId,
+        isLive = pack.id == livePackId,
         isTuned = pack.id in tunedPackIds,
         onBack = { openPackId = null },
         onApply = { config ->
@@ -752,13 +768,18 @@ private fun DepthWallpaperApp(
         },
         onRemoveWallpaper = {
             scope.launch {
-                val removed = withContext(Dispatchers.IO) {
-                    WallpaperClearHelper.clearIfAuradepth(context)
-                }
-                if (removed) {
-                    toast(context, "Wallpaper removed")
-                } else {
-                    toast(context, "Auradepth is not currently set on your screen")
+                when (withContext(Dispatchers.IO) { WallpaperClearHelper.clearBothScreens(context) }) {
+                    WallpaperClearHelper.ClearResult.CLEARED -> {
+                        isAuradepthLive = false
+                        toast(context, "Wallpaper removed from Home and Lock screens")
+                    }
+                    WallpaperClearHelper.ClearResult.NOT_ACTIVE -> {
+                        isAuradepthLive = false
+                        toast(context, "Auradepth is not currently set on your screen")
+                    }
+                    WallpaperClearHelper.ClearResult.FAILED -> {
+                        toast(context, "Could not remove wallpaper. Change it in system settings.")
+                    }
                 }
             }
         },

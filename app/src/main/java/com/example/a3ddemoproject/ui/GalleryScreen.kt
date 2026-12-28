@@ -74,7 +74,7 @@ private val CardScrimBottom = Color(0xE6050919)
 fun GalleryScreen(
     categories: List<WallpaperCategory>,
     openCategory: WallpaperCategory?,
-    selectedPackId: String,
+    selectedPackId: String?,
     tunedPackIds: Set<String>,
     likeCounts: Map<String, Long>,
     userReactions: Map<String, Reaction>,

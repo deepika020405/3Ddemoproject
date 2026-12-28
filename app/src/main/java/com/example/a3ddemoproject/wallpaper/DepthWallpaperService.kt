@@ -21,6 +21,7 @@ import com.example.a3ddemoproject.auth.AuthStore
 import com.example.a3ddemoproject.auth.SupabaseAuthClient
 import java.util.Calendar
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +42,7 @@ class DepthWallpaperService : WallpaperService() {
         SensorEventListener,
         SharedPreferences.OnSharedPreferenceChangeListener {
 
+        private var countedAsLive = false
         private val motion = MotionController()
         private lateinit var store: WallpaperStore
         private lateinit var authStore: AuthStore
@@ -103,6 +105,10 @@ class DepthWallpaperService : WallpaperService() {
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
+            if (!isPreview) {
+                countedAsLive = true
+                liveEngineCount.incrementAndGet()
+            }
             store = WallpaperStore(this@DepthWallpaperService)
             authStore = AuthStore(this@DepthWallpaperService)
             loadSelection()
@@ -184,6 +190,10 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            if (countedAsLive) {
+                countedAsLive = false
+                liveEngineCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+            }
             sensorManager?.unregisterListener(this)
             if (this::store.isInitialized) store.unregisterListener(this)
             if (timeZoneReceiverRegistered) {
@@ -461,16 +471,22 @@ class DepthWallpaperService : WallpaperService() {
         }
     }
 
-    private companion object {
-        const val TAG = "DepthWallpaper"
+    companion object {
+        private val liveEngineCount = AtomicInteger(0)
+
+        /** True while at least one non-preview wallpaper engine is bound in this process. */
+        val isLiveEngineActive: Boolean
+            get() = liveEngineCount.get() > 0
+
+        private const val TAG = "DepthWallpaper"
 
         /** Gaps longer than this mean the sensor stalled; integrating them would jump. */
-        const val MAX_SENSOR_DT = 0.2f
+        private const val MAX_SENSOR_DT = 0.2f
 
         /** Per-event weight of the accelerometer low-pass, when there is no gravity sensor. */
-        const val ACCEL_FILTER = 0.08f
+        private const val ACCEL_FILTER = 0.08f
 
         /** Minimum gap between background Supabase checks while viewing the home screen. */
-        const val SESSION_CHECK_INTERVAL_MS = 30_000L
+        private const val SESSION_CHECK_INTERVAL_MS = 30_000L
     }
 }
