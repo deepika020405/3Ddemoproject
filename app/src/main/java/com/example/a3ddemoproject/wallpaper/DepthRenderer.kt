@@ -98,6 +98,14 @@ class DepthRenderer(context: Context) {
     private var uTouch = -1
     private var uTouchVel = -1
     private var uClockHands = -1
+    private var uDrone = -1
+    private var uPower = -1
+    private var uLantern = -1
+    private var uRings = -1
+    private var uCar = -1
+    private var uDrive = -1
+    private var uPaint = -1
+    private var uCarLights = -1
     private var uStress = -1
 
     private val quad: FloatBuffer = ByteBuffer
@@ -217,6 +225,18 @@ class DepthRenderer(context: Context) {
         uTouch = GLES20.glGetUniformLocation(program, "uTouch")
         uTouchVel = GLES20.glGetUniformLocation(program, "uTouchVel")
         uClockHands = GLES20.glGetUniformLocation(program, "uClockHands")
+        uDrone = GLES20.glGetUniformLocation(program, "uDrone")
+        uPower = GLES20.glGetUniformLocation(program, "uPower")
+        uLantern = GLES20.glGetUniformLocation(program, "uLantern")
+        uRings = GLES20.glGetUniformLocation(program, "uRings").let { loc ->
+            if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uRings[0]")
+        }
+        uCar = GLES20.glGetUniformLocation(program, "uCar")
+        uDrive = GLES20.glGetUniformLocation(program, "uDrive")
+        uPaint = GLES20.glGetUniformLocation(program, "uPaint")
+        uCarLights = GLES20.glGetUniformLocation(program, "uCarLights").let { loc ->
+            if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uCarLights[0]")
+        }
         uStress = GLES20.glGetUniformLocation(program, "uStress")
         activeUniforms = discoverUniforms(program)
     }
@@ -387,6 +407,7 @@ class DepthRenderer(context: Context) {
         clockHands: FloatArray = EMPTY_CLOCK_HANDS,
         touch: FloatArray = EMPTY_TOUCH,
         touchVel: FloatArray = EMPTY_TOUCH_VEL,
+        cybercity: CybercityEffects.FrameState? = null,
     ) {
         if (!isReady) {
             GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -439,6 +460,31 @@ class DepthRenderer(context: Context) {
             GLES20.glUniform2f(uTouchVel, touchVel[0], touchVel[1])
         }
         GLES20.glUniform3f(uClockHands, clockHands[0], clockHands[1], clockHands[2])
+        val cc = cybercity ?: EMPTY_CYBERCITY
+        if (uDrone >= 0) {
+            GLES20.glUniform4f(uDrone, cc.drone[0], cc.drone[1], cc.drone[2], cc.drone[3])
+        }
+        if (uPower >= 0) {
+            GLES20.glUniform2f(uPower, cc.power[0], cc.power[1])
+        }
+        if (uLantern >= 0) {
+            GLES20.glUniform2f(uLantern, cc.lantern[0], cc.lantern[1])
+        }
+        if (uRings >= 0) {
+            GLES20.glUniform4fv(uRings, CybercityEffects.MAX_RINGS, cc.rings, 0)
+        }
+        if (uCar >= 0) {
+            GLES20.glUniform4f(uCar, cc.car[0], cc.car[1], cc.car[2], cc.car[3])
+        }
+        if (uDrive >= 0) {
+            GLES20.glUniform4f(uDrive, cc.drive[0], cc.drive[1], cc.drive[2], cc.drive[3])
+        }
+        if (uPaint >= 0) {
+            GLES20.glUniform4f(uPaint, cc.paint[0], cc.paint[1], cc.paint[2], cc.paint[3])
+        }
+        if (uCarLights >= 0 && config.hover > 0f) {
+            GLES20.glUniform2fv(uCarLights, 5, config.carLightsUniform(), 0)
+        }
         // Preview-only debug view in the web app; always off here (CLAUDE.md section 4).
         GLES20.glUniform1f(uStress, 0f)
 
@@ -700,6 +746,7 @@ class DepthRenderer(context: Context) {
         val EMPTY_TOUCH = FloatArray(4)
         val EMPTY_TOUCH_VEL = FloatArray(2)
         val EMPTY_CLOCK_HANDS = FloatArray(3)
+        val EMPTY_CYBERCITY = CybercityEffects.FrameState()
 
         /** Full-screen quad as a triangle strip. */
         val QUAD = floatArrayOf(

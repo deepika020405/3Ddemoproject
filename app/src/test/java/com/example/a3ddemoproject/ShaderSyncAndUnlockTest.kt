@@ -146,8 +146,15 @@ class ShaderSyncAndUnlockTest {
         )
         assertTrue("uTouch" in ShaderUniformMath.RESERVED_UNIFORMS)
         assertTrue("uTouchVel" in ShaderUniformMath.RESERVED_UNIFORMS)
-        assertTrue("burstRiseSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
-        assertTrue("touchDepth" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        // CPU-only keys stay excluded; shader-read depth/timing uniforms must bind dynamically.
+        assertTrue("wipeRefreezeSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertTrue("wipeRadius" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertTrue("burstChargeMs" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertFalse("burstRiseSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertFalse("burstLifeSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertFalse("burstDepth" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertFalse("wipeDepth" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
+        assertFalse("touchDepth" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
 
         // Note: ShaderMetadata.parse uses org.json, tested via direct contract fields here.
         assertEquals(setOf("frost", "fogWipe"), original.wipeKeys)

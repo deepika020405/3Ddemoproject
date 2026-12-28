@@ -69,6 +69,21 @@ data class WallpaperConfig(
     val midnight: Float = 0f,
     val clock: Float = 0f,
     val clockArea: Area = Area(0.35f, 0.45f, 0.65f, 0.6f),
+    val mist: Float = 0f,
+    val mistArea: Area = Area(0f, 0.4f, 1f, 1f),
+    val drone: Float = 0f,
+    val overcharge: Float = 0f,
+    val powerArea: Area = Area(0f, 0.2f, 1f, 1f),
+    val lantern: Float = 0f,
+    val lanternArea: Area = Area(0.35f, 0.3f, 0.65f, 0.5f),
+    val puddles: Float = 0f,
+    val puddleArea: Area = Area(0f, 0.6f, 1f, 1f),
+    val hover: Float = 0f,
+    val carArea: Area = Area(0.1f, 0.4f, 0.9f, 0.7f),
+    val carLights: List<Float> = DEFAULT_CAR_LIGHTS,
+    val engine: Float = 0f,
+    val boost: Float = 0f,
+    val paint: Float = 0f,
     /** Extra zoom the wallpaper settles from when it appears. 0 = off. */
     val unlockZoom: Float = 0.1f,
     /** Image point the crop centres on, 0..1 with 0 = left / top. */
@@ -136,7 +151,8 @@ data class WallpaperConfig(
         get() = glow > 0f || fog > 0f || rain > 0f || surf > 0f || sparkle > 0f ||
             leaves > 0f || fireflies > 0f || stars > 0f || ripple > 0f || dust > 0f ||
             drift > 0f || spin > 0f || fall > 0f || flicker > 0f || traffic > 0f ||
-            glass > 0f || wind > 0f || petals > 0f || snow > 0f || fireworks > 0f
+            glass > 0f || wind > 0f || petals > 0f || snow > 0f || fireworks > 0f ||
+            mist > 0f || hover > 0f
 
     /** Animation check driven by `/api/shader`'s `animatedKeys` (covers future OTA effects too). */
     fun hasAnimatedEffect(animatedKeys: Set<String>): Boolean {
@@ -186,6 +202,15 @@ data class WallpaperConfig(
         "fireworks" -> fireworks
         "midnight" -> midnight
         "clock" -> clock
+        "mist" -> mist
+        "drone" -> drone
+        "overcharge" -> overcharge
+        "lantern" -> lantern
+        "puddles" -> puddles
+        "hover" -> hover
+        "engine" -> engine
+        "boost" -> boost
+        "paint" -> paint
         "unlockZoom" -> unlockZoom
         "focusX" -> focusX
         "focusY" -> focusY
@@ -200,6 +225,11 @@ data class WallpaperConfig(
         "windArea" -> floatArrayOf(windArea.x0, windArea.y0, windArea.x1, windArea.y1)
         "frostArea" -> floatArrayOf(frostArea.x0, frostArea.y0, frostArea.x1, frostArea.y1)
         "clockArea" -> floatArrayOf(clockArea.x0, clockArea.y0, clockArea.x1, clockArea.y1)
+        "mistArea" -> floatArrayOf(mistArea.x0, mistArea.y0, mistArea.x1, mistArea.y1)
+        "powerArea" -> floatArrayOf(powerArea.x0, powerArea.y0, powerArea.x1, powerArea.y1)
+        "lanternArea" -> floatArrayOf(lanternArea.x0, lanternArea.y0, lanternArea.x1, lanternArea.y1)
+        "puddleArea" -> floatArrayOf(puddleArea.x0, puddleArea.y0, puddleArea.x1, puddleArea.y1)
+        "carArea" -> floatArrayOf(carArea.x0, carArea.y0, carArea.x1, carArea.y1)
         "flareAt" -> floatArrayOf(flareAt.x, flareAt.y)
         else -> extraArrays[key]
     }
@@ -207,9 +237,27 @@ data class WallpaperConfig(
     /** All config keys that can map dynamically to shader uniforms (`u<Key>`). */
     fun dynamicUniformKeys(): Set<String> = KNOWN_UNIFORM_KEYS + extraFloats.keys + extraArrays.keys
 
-    /** True when the wallpaper accepts touch input (wiping frost or launching fireworks). */
+    /** True when any Dec 27-28 cybercity interactive effect is enabled. */
+    val hasCybercityTouch: Boolean
+        get() = mist > 0f || drone > 0f || overcharge > 0f || lantern > 0f || puddles > 0f ||
+            hover > 0f || engine > 0f || boost > 0f || paint > 0f
+
+    /** Converts `carLights` (5 top-left points) to texture UV (`vec2[5]`, v up). */
+    fun carLightsUniform(): FloatArray {
+        val out = FloatArray(10)
+        for (i in 0 until 5) {
+            val idx = i * 2
+            val x = carLights.getOrElse(idx) { DEFAULT_CAR_LIGHTS[idx] }
+            val y = carLights.getOrElse(idx + 1) { DEFAULT_CAR_LIGHTS[idx + 1] }
+            out[idx] = x
+            out[idx + 1] = 1f - y
+        }
+        return out
+    }
+
+    /** True when the wallpaper accepts touch input (frost, fireworks, or cybercity effects). */
     val hasInteractiveTouch: Boolean
-        get() = frost > 0f || fireworks > 0f
+        get() = frost > 0f || fireworks > 0f || hasCybercityTouch
 
     /** True when any key in [keys] has a positive numeric value (typed field or dynamic extra). */
     fun hasAnyPositive(keys: Set<String>): Boolean {
@@ -234,7 +282,7 @@ data class WallpaperConfig(
 
     /** True when any interactive touch channel declared by `/api/shader` is enabled. */
     fun hasInteractiveTouch(metadata: ShaderMetadata): Boolean =
-        hasWipeTouch(metadata) || hasBurstTouch(metadata) || hasPointerTouch(metadata)
+        hasWipeTouch(metadata) || hasBurstTouch(metadata) || hasPointerTouch(metadata) || hasCybercityTouch
 
     /** Resolves a tuning float: pack config value -> shader metadata default -> hardcoded fallback. */
     fun floatValue(key: String, metadata: ShaderMetadata, fallback: Float): Float {
@@ -325,6 +373,26 @@ data class WallpaperConfig(
         put("midnight", midnight.round())
         put("clock", clock.round())
         put("clockArea", clockArea.toJsonArray())
+        put("mist", mist.round())
+        put("mistArea", mistArea.toJsonArray())
+        put("drone", drone.round())
+        put("overcharge", overcharge.round())
+        put("powerArea", powerArea.toJsonArray())
+        put("lantern", lantern.round())
+        put("lanternArea", lanternArea.toJsonArray())
+        put("puddles", puddles.round())
+        put("puddleArea", puddleArea.toJsonArray())
+        put("hover", hover.round())
+        put("carArea", carArea.toJsonArray())
+        put(
+            "carLights",
+            JSONArray().apply {
+                carLights.forEach { put(it.round()) }
+            },
+        )
+        put("engine", engine.round())
+        put("boost", boost.round())
+        put("paint", paint.round())
         put("unlockZoom", unlockZoom.round())
         put("focusX", focusX.round())
         put("focusY", focusY.round())
@@ -356,6 +424,14 @@ data class WallpaperConfig(
 
         /** Length of the unlock-zoom animation, in ms. */
         const val UNLOCK_ZOOM_MS = 900f
+
+        val DEFAULT_CAR_LIGHTS: List<Float> = listOf(
+            0.2f, 0.65f,
+            0.5f, 0.7f,
+            0.8f, 0.65f,
+            0.4f, 0.6f,
+            0.7f, 0.6f,
+        )
 
         /**
          * `uUnlock` `ms` after the wallpaper appears: `1 + unlockZoom * (1 - t)^3`,
@@ -455,6 +531,28 @@ data class WallpaperConfig(
             midnight = json.float("midnight", base.midnight),
             clock = json.float("clock", base.clock),
             clockArea = json.area("clockArea", base.clockArea),
+            mist = json.float("mist", base.mist),
+            mistArea = json.area("mistArea", base.mistArea),
+            drone = json.float("drone", base.drone),
+            overcharge = json.float("overcharge", base.overcharge),
+            powerArea = json.area("powerArea", base.powerArea),
+            lantern = json.float("lantern", base.lantern),
+            lanternArea = json.area("lanternArea", base.lanternArea),
+            puddles = json.float("puddles", base.puddles),
+            puddleArea = json.area("puddleArea", base.puddleArea),
+            hover = json.float("hover", base.hover),
+            carArea = json.area("carArea", base.carArea),
+            carLights = json.optJSONArray("carLights")
+                ?.takeIf { it.length() == 10 }
+                ?.let { arr ->
+                    List(10) { i ->
+                        arr.optDouble(i, base.carLights.getOrElse(i) { DEFAULT_CAR_LIGHTS[i] }.toDouble()).toFloat()
+                    }
+                }
+                ?: base.carLights,
+            engine = json.float("engine", base.engine),
+            boost = json.float("boost", base.boost),
+            paint = json.float("paint", base.paint),
             unlockZoom = json.float("unlockZoom", base.unlockZoom),
             focusX = json.float("focusX", base.focusX),
             focusY = json.float("focusY", base.focusY),
@@ -485,11 +583,13 @@ data class WallpaperConfig(
             "fall", "fallArea", "flicker", "traffic", "flare", "flareAt",
             "glass", "glassArea", "wind", "windArea", "petals",
             "snow", "snowFront", "frost", "frostArea", "clock", "clockArea",
+            "mist", "mistArea", "powerArea", "lanternArea", "puddleArea", "hover", "carArea",
         )
 
         private val KNOWN_ALL_KEYS = KNOWN_UNIFORM_KEYS + setOf(
             "smoothing", "spring", "autoSway", "vertical", "sensitivity",
             "fireworks", "midnight", "unlockZoom", "focusX", "focusY", "fit", "subject",
+            "drone", "overcharge", "lantern", "puddles", "carLights", "engine", "boost", "paint",
         )
 
         private fun mergeExtraFloats(json: JSONObject, base: Map<String, Float>): Map<String, Float> {

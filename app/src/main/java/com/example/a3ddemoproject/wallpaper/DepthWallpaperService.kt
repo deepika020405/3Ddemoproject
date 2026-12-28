@@ -84,6 +84,8 @@ class DepthWallpaperService : WallpaperService() {
         private var glFailed = false
 
         private val touchEffects = TouchEffects()
+        private val cybercityEffects = CybercityEffects()
+        private val cybercityState = CybercityEffects.FrameState()
         private val touchQueue = TouchInputQueue()
         private val burstsBuffer = FloatArray(TouchEffects.MAX_BURSTS * 4)
         private val touchBuffer = FloatArray(4)
@@ -416,6 +418,7 @@ class DepthWallpaperService : WallpaperService() {
             if (packChanged) {
                 touchQueue.clear()
                 touchEffects.reset()
+                cybercityEffects.reset()
             }
             val activeConfig = config
             val activeMeta = activeRenderer.shaderMetadata
@@ -426,10 +429,19 @@ class DepthWallpaperService : WallpaperService() {
                 }
             }
             val nowMs = SystemClock.elapsedRealtime()
+            // Wrapped so the float stays precise enough for the effects' phases.
+            val timeSec = ((nowMs / 1000.0) % 1000.0).toFloat()
 
             motion.update(dt, nowMs, activeConfig)
 
             val touchParams = TouchEffects.paramsFrom(activeConfig, activeMeta)
+            val touchBatch = touchQueue.drainBatch()
+            val wipeEnabled = activeConfig.hasWipeTouch(activeMeta) || activeConfig.mist > 0f
+            val wipeDepth = if (activeConfig.mist > 0f && !activeConfig.hasWipeTouch(activeMeta)) {
+                CybercityEffects.MIST_DEPTH
+            } else {
+                activeConfig.floatValue("wipeDepth", activeMeta, TouchEffects.FROST_DEPTH)
+            }
             touchQueue.drainTo(
                 effects = touchEffects,
                 config = activeConfig,
@@ -437,19 +449,31 @@ class DepthWallpaperService : WallpaperService() {
                 offsetY = motion.offsetY,
                 screenAspect = activeRenderer.surfaceAspect,
                 imageAspect = activeRenderer.imageAspect,
-                wipeEnabled = activeConfig.hasWipeTouch(activeMeta),
+                wipeEnabled = wipeEnabled,
                 burstEnabled = activeConfig.hasBurstTouch(activeMeta),
                 pointerEnabled = activeConfig.hasPointerTouch(activeMeta),
-                wipeDepth = activeConfig.floatValue("wipeDepth", activeMeta, TouchEffects.FROST_DEPTH),
+                wipeDepth = wipeDepth,
                 burstDepth = activeConfig.floatValue("burstDepth", activeMeta, TouchEffects.FIREWORK_DEPTH),
                 pointerDepth = activeConfig.floatValue("touchDepth", activeMeta, TouchEffects.DEFAULT_TOUCH_DEPTH),
                 params = touchParams,
+                preDrained = touchBatch,
             )
             if (touchEffects.update(dt, nowMs, touchParams)) {
                 activeRenderer.uploadWipe(touchEffects.wipe)
             }
             touchEffects.copyBurstsTo(burstsBuffer)
             touchEffects.copyTouchTo(touchBuffer, touchVelBuffer)
+
+            cybercityEffects.onTouchBatch(
+                batch = touchBatch,
+                config = activeConfig,
+                offsetX = motion.offsetX,
+                offsetY = motion.offsetY,
+                screenAspect = activeRenderer.surfaceAspect,
+                imageAspect = activeRenderer.imageAspect,
+            )
+            cybercityEffects.update(dt, nowMs, timeSec, activeConfig)
+            cybercityEffects.copyTo(cybercityState, activeConfig)
 
             val cal = Calendar.getInstance(localTimeZone)
             val fireworksStrength = TouchEffects.fireworksNow(activeConfig, cal)
@@ -470,9 +494,6 @@ class DepthWallpaperService : WallpaperService() {
             val visibleForMs = (nowMs - visibleSinceMs).toFloat()
             val unlock = WallpaperConfig.unlockZoomFactor(activeConfig.unlockZoom, visibleForMs)
 
-            // Wrapped so the float stays precise enough for the effects' phases.
-            val timeSec = ((nowMs / 1000.0) % 1000.0).toFloat()
-
             activeRenderer.draw(
                 config = activeConfig,
                 offsetX = motion.offsetX,
@@ -484,6 +505,7 @@ class DepthWallpaperService : WallpaperService() {
                 clockHands = clockHands,
                 touch = touchBuffer,
                 touchVel = touchVelBuffer,
+                cybercity = cybercityState,
             )
 
             val unlockRunning = visibleForMs < WallpaperConfig.UNLOCK_ZOOM_MS
@@ -496,6 +518,7 @@ class DepthWallpaperService : WallpaperService() {
                 activeConfig.autoSway ||
                 motion.isMoving ||
                 touchEffects.isAnimating ||
+                cybercityEffects.isAnimating ||
                 unlockRunning
         }
 

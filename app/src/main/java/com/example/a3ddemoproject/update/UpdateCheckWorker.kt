@@ -272,13 +272,14 @@ class UpdateCheckWorker(
             } else {
                 "$count new 3D wallpapers are ready to preview."
             }
-            showNotification(
+            val shown = showNotification(
                 context = context,
                 id = NOTIFICATION_ID_PACKS,
                 channelId = WALLPAPER_CHANNEL_ID,
                 title = "New Auradepth wallpapers",
                 body = message,
             )
+            if (!shown) return
             prefs.edit()
                 .putStringSet(KEY_NOTIFIED_PACK_IDS, notified + unseen)
                 .apply {
@@ -302,7 +303,7 @@ class UpdateCheckWorker(
                 val effectiveNotBefore = updateInfo.notBeforeMs ?: fallbackNotBeforeMs
                 if (SyncStateChecker.isPastNotBefore(effectiveNotBefore, nowMs)) {
                     val sizeSuffix = updateInfo.apkSize?.let { " ($it)" }.orEmpty()
-                    showNotification(
+                    val shown = showNotification(
                         context = context,
                         id = NOTIFICATION_ID_APP_UPDATE,
                         channelId = APP_UPDATE_CHANNEL_ID,
@@ -312,10 +313,12 @@ class UpdateCheckWorker(
                         openUpdateDialog = true,
                         downloadUrl = updateInfo.apkUrl,
                     )
-                    prefs.edit()
-                        .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, updateInfo.versionCode)
-                        .remove(KEY_PENDING_UPDATE_NOT_BEFORE)
-                        .apply()
+                    if (shown) {
+                        prefs.edit()
+                            .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, updateInfo.versionCode)
+                            .remove(KEY_PENDING_UPDATE_NOT_BEFORE)
+                            .apply()
+                    }
                 } else if (effectiveNotBefore != null) {
                     recordPendingUpdateNotBefore(context, effectiveNotBefore)
                     scheduleDeferredNotify(
@@ -358,9 +361,16 @@ class UpdateCheckWorker(
             body: String,
             openUpdateDialog: Boolean = false,
             downloadUrl: String? = null,
-        ) {
-            if (!canPostNotifications(context)) return
+        ): Boolean {
+            if (!canPostNotifications(context)) return false
             ensureChannel(context)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(NotificationManager::class.java)
+                val channel = manager?.getNotificationChannel(channelId)
+                if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                    return false
+                }
+            }
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -398,6 +408,7 @@ class UpdateCheckWorker(
             }
 
             NotificationManagerCompat.from(context).notify(id, builder.build())
+            return true
         }
 
         fun savedSyncStateEtag(context: Context): String? =
@@ -460,6 +471,7 @@ class UpdateCheckWorker(
         }
 
         fun canPostNotifications(context: Context): Boolean {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
             return ContextCompat.checkSelfPermission(
                 context,

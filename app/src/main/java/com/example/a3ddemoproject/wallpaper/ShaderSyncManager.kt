@@ -661,6 +661,8 @@ object ShaderUniformMath {
     val RESERVED_UNIFORMS: Set<String> = setOf(
         "uImage", "uDepth", "uBlur", "uBg", "uHasBg",
         "uWipe", "uBursts", "uTouch", "uTouchVel", "uClockHands", "uFireworks",
+        "uDrone", "uPower", "uLantern", "uRings",
+        "uCar", "uDrive", "uPaint", "uCarLights",
         "uOffset", "uCover", "uFocus", "uFit", "uSubject",
         "uUnlock", "uTime", "uStress",
     )
@@ -670,9 +672,9 @@ object ShaderUniformMath {
         "fit", "focusX", "focusY", "subject",
         "autoSway", "smoothing", "spring", "vertical", "sensitivity",
         "unlockZoom", "fireworks", "midnight",
-        "wipeDepth", "wipeRefreezeSec", "wipeRadius",
-        "burstDepth", "burstRiseSec", "burstLifeSec", "burstChargeMs",
-        "touchDepth",
+        "wipeRefreezeSec", "wipeRadius", "burstChargeMs",
+        "drone", "overcharge", "lantern", "puddles",
+        "engine", "boost", "paint", "carLights",
     )
 
     /** Maps a config key `foo` to GLSL uniform name `uFoo`. */

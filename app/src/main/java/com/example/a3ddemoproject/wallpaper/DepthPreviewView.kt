@@ -30,6 +30,8 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
     private val depthRenderer = DepthRenderer(context)
     private val motion = MotionController()
     private val touchEffects = TouchEffects()
+    private val cybercityEffects = CybercityEffects()
+    private val cybercityState = CybercityEffects.FrameState()
     private val touchQueue = TouchInputQueue()
     private val burstsBuffer = FloatArray(TouchEffects.MAX_BURSTS * 4)
     private val touchBuffer = FloatArray(4)
@@ -283,6 +285,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
             if (packChanged) {
                 touchQueue.clear()
                 touchEffects.reset()
+                cybercityEffects.reset()
             }
             val activeConfig = config
             val nowNanos = System.nanoTime()
@@ -297,7 +300,15 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
             motion.update(dt, nowMs, activeConfig)
 
             val activeMeta = depthRenderer.shaderMetadata
+            val timeSec = ((nowMs / 1000.0) % 1000.0).toFloat()
             val touchParams = TouchEffects.paramsFrom(activeConfig, activeMeta)
+            val touchBatch = touchQueue.drainBatch()
+            val wipeEnabled = activeConfig.hasWipeTouch(activeMeta) || activeConfig.mist > 0f
+            val wipeDepth = if (activeConfig.mist > 0f && !activeConfig.hasWipeTouch(activeMeta)) {
+                CybercityEffects.MIST_DEPTH
+            } else {
+                activeConfig.floatValue("wipeDepth", activeMeta, TouchEffects.FROST_DEPTH)
+            }
             touchQueue.drainTo(
                 effects = touchEffects,
                 config = activeConfig,
@@ -305,19 +316,31 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 offsetY = motion.offsetY,
                 screenAspect = depthRenderer.surfaceAspect,
                 imageAspect = depthRenderer.imageAspect,
-                wipeEnabled = activeConfig.hasWipeTouch(activeMeta),
+                wipeEnabled = wipeEnabled,
                 burstEnabled = activeConfig.hasBurstTouch(activeMeta),
                 pointerEnabled = activeConfig.hasPointerTouch(activeMeta),
-                wipeDepth = activeConfig.floatValue("wipeDepth", activeMeta, TouchEffects.FROST_DEPTH),
+                wipeDepth = wipeDepth,
                 burstDepth = activeConfig.floatValue("burstDepth", activeMeta, TouchEffects.FIREWORK_DEPTH),
                 pointerDepth = activeConfig.floatValue("touchDepth", activeMeta, TouchEffects.DEFAULT_TOUCH_DEPTH),
                 params = touchParams,
+                preDrained = touchBatch,
             )
             if (touchEffects.update(dt, nowMs, touchParams)) {
                 depthRenderer.uploadWipe(touchEffects.wipe)
             }
             touchEffects.copyBurstsTo(burstsBuffer)
             touchEffects.copyTouchTo(touchBuffer, touchVelBuffer)
+
+            cybercityEffects.onTouchBatch(
+                batch = touchBatch,
+                config = activeConfig,
+                offsetX = motion.offsetX,
+                offsetY = motion.offsetY,
+                screenAspect = depthRenderer.surfaceAspect,
+                imageAspect = depthRenderer.imageAspect,
+            )
+            cybercityEffects.update(dt, nowMs, timeSec, activeConfig)
+            cybercityEffects.copyTo(cybercityState, activeConfig)
 
             val cal = Calendar.getInstance(TimeZone.getDefault())
             val fireworksStrength = TouchEffects.fireworksNow(activeConfig, cal)
@@ -336,7 +359,6 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
 
             val shownForMs = (nowMs - shownSinceMs).toFloat()
             val unlock = WallpaperConfig.unlockZoomFactor(activeConfig.unlockZoom, shownForMs)
-            val timeSec = ((nowMs / 1000.0) % 1000.0).toFloat()
 
             depthRenderer.draw(
                 config = activeConfig,
@@ -349,6 +371,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 clockHands = clockHands,
                 touch = touchBuffer,
                 touchVel = touchVelBuffer,
+                cybercity = cybercityState,
             )
         }
     }

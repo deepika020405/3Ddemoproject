@@ -116,7 +116,7 @@ class TouchEffects {
     private var charge: Charge? = null
     private var nextSlot = 0
 
-    // Live pointer state for `uTouch = (x, y, down, age)` and `uTouchVel = (vx, vy)`.
+    // Live pointer state for `uTouch = (x, y, presence, age)` and `uTouchVel = (vx, vy)`.
     private var pointerSeen = false
     private var pointerActive = false
     private var pointerX = 0f
@@ -193,7 +193,7 @@ class TouchEffects {
         charge = null
     }
 
-    /** Live pointer down (`uTouch = (x, y, 1, 0)`). */
+    /** Live pointer down (`uTouch = (x, y, presence, 0)`). */
     fun pointerDown(p: Point, nowMs: Long) {
         pointerSeen = true
         pointerActive = true
@@ -224,11 +224,10 @@ class TouchEffects {
         pointerY = p.y
     }
 
-    /** Live pointer up: keeps last position while `age` runs from 0 for smooth fade-out. */
+    /** Live pointer up: eases presence smoothly back to 0 over [POINTER_FADE_SECONDS]. */
     fun pointerUp() {
         if (!pointerActive) return
         pointerActive = false
-        pointerDown = 0f
         pointerAge = 0f
     }
 
@@ -266,10 +265,16 @@ class TouchEffects {
 
         if (pointerActive || pointerSeen) {
             pointerAge += dt
+            val targetPresence = if (pointerActive) 1f else 0f
+            val presenceRate = if (pointerActive) 18f else 5f
+            pointerDown += (targetPresence - pointerDown) * (1f - exp(-dt * presenceRate))
+            if (!pointerActive && pointerDown < 0.004f) {
+                pointerDown = 0f
+            }
             val velDecay = exp(-dt * POINTER_VEL_DECAY)
             pointerVelX *= velDecay
             pointerVelY *= velDecay
-            if (!pointerActive && pointerAge > POINTER_FADE_SECONDS) {
+            if (!pointerActive && pointerAge > POINTER_FADE_SECONDS && pointerDown == 0f) {
                 clearPointer()
             }
         }
@@ -472,6 +477,12 @@ class TouchInputQueue {
         queue.clear()
     }
 
+    /** Atomically drains all queued events so multiple effect handlers can share one stream. */
+    fun drainBatch(): List<Event> = synchronized(lock) {
+        if (queue.isEmpty()) return emptyList()
+        ArrayList(queue).also { queue.clear() }
+    }
+
     /** Backwards-compatible overload using bundled defaults. */
     fun drainTo(
         effects: TouchEffects,
@@ -512,11 +523,10 @@ class TouchInputQueue {
         burstDepth: Float,
         pointerDepth: Float,
         params: TouchEffects.Params,
+        preDrained: List<Event>? = null,
     ) {
-        val batch = synchronized(lock) {
-            if (queue.isEmpty()) return
-            ArrayList(queue).also { queue.clear() }
-        }
+        val batch = preDrained ?: drainBatch()
+        if (batch.isEmpty()) return
         for (event in batch) {
             when (event) {
                 is Event.Down -> {

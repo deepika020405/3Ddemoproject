@@ -230,7 +230,8 @@ class WinterAndInteractTest {
         assertEquals(0f, fx.bursts[0].age, 1e-5f)
         assertTrue(fx.bursts[0].size >= TouchEffects.MIN_SIZE)
         fx.copyTouchTo(touch, vel)
-        assertEquals(0f, touch[2], 1e-5f) // up
+        // Presence stays up immediately after release and eases back to 0 over update()
+        assertTrue(touch[2] > 0f && touch[2] <= 1f)
 
         // After wipeRefreezeSec (2s), burstLifeSec (1s), and POINTER_FADE_SECONDS (3s), settles cleanly
         fx.update(3.5f, 4700L, params)
