@@ -240,7 +240,7 @@ data class WallpaperConfig(
     /** True when any Dec 27-28 cybercity interactive effect is enabled. */
     val hasCybercityTouch: Boolean
         get() = mist > 0f || drone > 0f || overcharge > 0f || lantern > 0f || puddles > 0f ||
-            hover > 0f || engine > 0f || boost > 0f || paint > 0f
+            (hover > 0f && (engine > 0f || boost > 0f || paint > 0f))
 
     /** Converts `carLights` (5 top-left points) to texture UV (`vec2[5]`, v up). */
     fun carLightsUniform(): FloatArray {
@@ -255,9 +255,13 @@ data class WallpaperConfig(
         return out
     }
 
-    /** True when the wallpaper accepts touch input (frost, fireworks, or cybercity effects). */
+    /** True when the wallpaper enables day/night swiping (`dayNight > 0`). */
+    val hasDayNight: Boolean
+        get() = (numericValue("dayNight") ?: 0f) > 0f
+
+    /** True when the wallpaper accepts touch input (frost, fireworks, day/night, or cybercity effects). */
     val hasInteractiveTouch: Boolean
-        get() = frost > 0f || fireworks > 0f || hasCybercityTouch
+        get() = frost > 0f || fireworks > 0f || hasDayNight || hasCybercityTouch
 
     /** True when any key in [keys] has a positive numeric value (typed field or dynamic extra). */
     fun hasAnyPositive(keys: Set<String>): Boolean {
@@ -282,7 +286,8 @@ data class WallpaperConfig(
 
     /** True when any interactive touch channel declared by `/api/shader` is enabled. */
     fun hasInteractiveTouch(metadata: ShaderMetadata): Boolean =
-        hasWipeTouch(metadata) || hasBurstTouch(metadata) || hasPointerTouch(metadata) || hasCybercityTouch
+        hasWipeTouch(metadata) || hasBurstTouch(metadata) || hasPointerTouch(metadata) ||
+            hasDayNight || hasCybercityTouch
 
     /** Resolves a tuning float: pack config value -> shader metadata default -> hardcoded fallback. */
     fun floatValue(key: String, metadata: ShaderMetadata, fallback: Float): Float {

@@ -146,6 +146,7 @@ class ShaderSyncAndUnlockTest {
         )
         assertTrue("uTouch" in ShaderUniformMath.RESERVED_UNIFORMS)
         assertTrue("uTouchVel" in ShaderUniformMath.RESERVED_UNIFORMS)
+        assertTrue("uTimeOfDay" in ShaderUniformMath.RESERVED_UNIFORMS)
         // CPU-only keys stay excluded; shader-read depth/timing uniforms must bind dynamically.
         assertTrue("wipeRefreezeSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
         assertTrue("wipeRadius" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)

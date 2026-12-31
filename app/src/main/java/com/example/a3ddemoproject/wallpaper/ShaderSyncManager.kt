@@ -86,10 +86,17 @@ data class ShaderMetadata(
             "glow", "fog", "rain", "surf", "sparkle", "leaves", "fireflies",
             "stars", "ripple", "dust", "drift", "spin", "fall", "flicker",
             "traffic", "glass", "wind", "petals", "snow", "fireworks", "clock",
+            "mist", "hover",
         )
 
-        private val DEFAULT_AREA_BOUNDS = setOf("fallArea", "glassArea", "windArea", "frostArea")
-        private val DEFAULT_AREA_CENTER = setOf("spinArea", "clockArea")
+        private val DEFAULT_AREA_BOUNDS = setOf(
+            "fallArea", "glassArea", "windArea", "frostArea",
+            "mistArea", "powerArea", "puddleArea",
+        )
+        private val DEFAULT_AREA_CENTER = setOf(
+            "spinArea", "clockArea",
+            "lanternArea", "carArea",
+        )
         private val DEFAULT_POINTS = setOf("flareAt")
         private val DEFAULT_ANGLES_DEG = setOf("spinAngle")
 
@@ -183,10 +190,10 @@ data class ShaderMetadata(
             val touchKeys = interactiveObj?.stringSet("touchKeys") ?: DEFAULT_TOUCH_KEYS
             val clockKeys = interactiveObj?.stringSet("clockKeys") ?: DEFAULT_CLOCK_KEYS
             val uniformsObj = json.optJSONObject("uniforms")
-            val areaBounds = uniformsObj?.stringSet("areaBounds") ?: DEFAULT_AREA_BOUNDS
-            val areaCenter = uniformsObj?.stringSet("areaCenter") ?: DEFAULT_AREA_CENTER
-            val points = uniformsObj?.stringSet("points") ?: DEFAULT_POINTS
-            val anglesDeg = uniformsObj?.stringSet("anglesDeg") ?: DEFAULT_ANGLES_DEG
+            val areaBounds = uniformsObj?.stringSet("areaBounds")?.let { DEFAULT_AREA_BOUNDS + it } ?: DEFAULT_AREA_BOUNDS
+            val areaCenter = uniformsObj?.stringSet("areaCenter")?.let { DEFAULT_AREA_CENTER + it } ?: DEFAULT_AREA_CENTER
+            val points = uniformsObj?.stringSet("points")?.let { DEFAULT_POINTS + it } ?: DEFAULT_POINTS
+            val anglesDeg = uniformsObj?.stringSet("anglesDeg")?.let { DEFAULT_ANGLES_DEG + it } ?: DEFAULT_ANGLES_DEG
             ShaderMetadata(
                 version = version,
                 shaderUrl = shaderUrl,
@@ -660,9 +667,9 @@ object ShaderUniformMath {
     /** Reserved uniforms owned exclusively by Kotlin code (never overwritten by dynamic config binding). */
     val RESERVED_UNIFORMS: Set<String> = setOf(
         "uImage", "uDepth", "uBlur", "uBg", "uHasBg",
-        "uWipe", "uBursts", "uTouch", "uTouchVel", "uClockHands", "uFireworks",
+        "uWipe", "uBursts", "uTouch", "uTouchVel", "uTimeOfDay", "uClockHands", "uFireworks",
         "uDrone", "uPower", "uLantern", "uRings",
-        "uCar", "uDrive", "uPaint", "uCarLights",
+        "uCar", "uDrive", "uPaint", "uCarLights", "uHover",
         "uOffset", "uCover", "uFocus", "uFit", "uSubject",
         "uUnlock", "uTime", "uStress",
     )
@@ -674,7 +681,7 @@ object ShaderUniformMath {
         "unlockZoom", "fireworks", "midnight",
         "wipeRefreezeSec", "wipeRadius", "burstChargeMs",
         "drone", "overcharge", "lantern", "puddles",
-        "engine", "boost", "paint", "carLights",
+        "hover", "engine", "boost", "paint", "carLights",
     )
 
     /** Maps a config key `foo` to GLSL uniform name `uFoo`. */

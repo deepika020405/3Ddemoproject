@@ -233,19 +233,195 @@ class WinterAndInteractTest {
         // Presence stays up immediately after release and eases back to 0 over update()
         assertTrue(touch[2] > 0f && touch[2] <= 1f)
 
-        // After wipeRefreezeSec (2s), burstLifeSec (1s), and POINTER_FADE_SECONDS (3s), settles cleanly
+        // After wipeRefreezeSec (2s), burstLifeSec (1s), and POINTER_FADE_SECONDS (0.6s), settles cleanly
         fx.update(3.5f, 4700L, params)
         fx.update(0.016f, 4716L, params)
         assertEquals(0f, fx.bursts[0].size, 1e-6f)
         assertFalse(fx.isAnimating)
 
-        // Cancel clears pointer state immediately
+        // Age keeps counting after finger lifts and presence fades out over 0.6 s
         fx.pointerDown(TouchEffects.Point(0.2f, 0.3f), 5000L)
+        fx.update(0.2f, 5200L, params)
+        fx.copyTouchTo(touch, vel)
+        assertEquals(1f, touch[2], 1e-5f)
+        assertEquals(0.2f, touch[3], 1e-4f)
+
+        fx.pointerUp()
+        fx.update(0.3f, 5500L, params)
+        fx.copyTouchTo(touch, vel)
+        assertEquals(0.5f, touch[2], 1e-3f) // halfway through 0.6 s fade
+        assertEquals(0.5f, touch[3], 1e-4f) // age kept counting past lift
+        assertTrue(fx.isAnimating)
+
+        fx.update(0.35f, 5850L, params)
+        fx.copyTouchTo(touch, vel)
+        assertEquals(0f, touch[2], 1e-6f)
+        assertFalse(fx.isAnimating)
+
+        // Cancel fades uTouch.z over 0.6 s instead of snapping to 0 immediately
+        fx.pointerDown(TouchEffects.Point(0.2f, 0.3f), 6000L)
         assertTrue(fx.isAnimating)
         fx.cancel()
         fx.copyTouchTo(touch, vel)
+        assertEquals(1f, touch[2], 1e-6f)
+        assertTrue(fx.isAnimating)
+        fx.update(0.3f, 6300L, params)
+        fx.copyTouchTo(touch, vel)
+        assertEquals(0.5f, touch[2], 1e-3f)
+        fx.update(0.35f, 6650L, params)
+        fx.copyTouchTo(touch, vel)
         assertEquals(0f, touch[2], 1e-6f)
-        assertEquals(0f, touch[3], 1e-6f)
         assertFalse(fx.isAnimating)
+    }
+
+    @Test
+    fun touchEffects_dayNightSwipeDropsBurstPreservesOnCancelAndResetsOnSwitch() {
+        val fx = TouchEffects()
+        // Consume initial wipeDirty upload
+        assertTrue(fx.update(0.016f, 0L))
+
+        val cfg = WallpaperConfig(
+            frost = 0f,
+            fireworks = 0f,
+            extraFloats = mapOf("dayNight" to 1f, "petalBurst" to 1f),
+        )
+        val meta = ShaderMetadata(
+            version = "day-night",
+            shaderUrl = "https://auradepth.me/shaders/parallax.frag",
+            sha256 = "0".repeat(64),
+            burstKeys = setOf("petalBurst"),
+        )
+        assertTrue(cfg.hasDayNight)
+        assertTrue(cfg.hasInteractiveTouch)
+        assertTrue(cfg.hasInteractiveTouch(meta))
+
+        val queue = TouchInputQueue()
+        val params = TouchEffects.paramsFrom(cfg, meta)
+
+        // Swipe left -> night (-1), drops pending petal burst, cancel preserves time
+        queue.enqueue(TouchInputQueue.Event.Down(0.5f, 0.5f, 1000L))
+        queue.enqueue(TouchInputQueue.Event.Move(0.35f, 0.5f, 1100L))
+        queue.enqueue(TouchInputQueue.Event.Cancel)
+        queue.drainTo(
+            effects = fx,
+            config = cfg,
+            offsetX = 0f,
+            offsetY = 0f,
+            screenAspect = 9f / 16f,
+            imageAspect = 9f / 16f,
+            wipeEnabled = false,
+            burstEnabled = true,
+            pointerEnabled = false,
+            wipeDepth = 0.65f,
+            burstDepth = 0.02f,
+            pointerDepth = 0.5f,
+            params = params,
+            dayNightEnabled = true,
+        )
+        assertEquals(-1f, fx.timeTarget, 1e-5f)
+        assertEquals(0f, fx.bursts[0].size, 1e-6f)
+        assertTrue(fx.isAnimating)
+
+        // Eases toward target and settles
+        repeat(40) { fx.update(0.1f, 1200L + it * 100L, params) }
+        assertEquals(-1f, fx.timeOfDay, 1e-5f)
+        assertFalse(fx.isAnimating)
+
+        // Swipe up -> sunset (0), then right -> day (+1)
+        queue.enqueue(TouchInputQueue.Event.Down(0.5f, 0.6f, 6000L))
+        queue.enqueue(TouchInputQueue.Event.Move(0.5f, 0.45f, 6100L))
+        queue.enqueue(TouchInputQueue.Event.Up(6150L))
+        queue.drainTo(
+            effects = fx,
+            config = cfg,
+            offsetX = 0f,
+            offsetY = 0f,
+            screenAspect = 9f / 16f,
+            imageAspect = 9f / 16f,
+            wipeEnabled = false,
+            burstEnabled = true,
+            pointerEnabled = false,
+            wipeDepth = 0.65f,
+            burstDepth = 0.02f,
+            pointerDepth = 0.5f,
+            params = params,
+            dayNightEnabled = true,
+        )
+        assertEquals(0f, fx.timeTarget, 1e-5f)
+        assertEquals(0f, fx.bursts[0].size, 1e-6f)
+
+        // Swipe right -> day (+1)
+        queue.enqueue(TouchInputQueue.Event.Down(0.4f, 0.5f, 6200L))
+        queue.enqueue(TouchInputQueue.Event.Move(0.55f, 0.5f, 6300L))
+        queue.enqueue(TouchInputQueue.Event.Up(6350L))
+        queue.drainTo(
+            effects = fx,
+            config = cfg,
+            offsetX = 0f,
+            offsetY = 0f,
+            screenAspect = 9f / 16f,
+            imageAspect = 9f / 16f,
+            wipeEnabled = false,
+            burstEnabled = true,
+            pointerEnabled = false,
+            wipeDepth = 0.65f,
+            burstDepth = 0.02f,
+            pointerDepth = 0.5f,
+            params = params,
+            dayNightEnabled = true,
+        )
+        assertEquals(1f, fx.timeTarget, 1e-5f)
+
+        // Swipe down -> sunset (0)
+        queue.enqueue(TouchInputQueue.Event.Down(0.5f, 0.4f, 6400L))
+        queue.enqueue(TouchInputQueue.Event.Move(0.5f, 0.55f, 6500L))
+        queue.enqueue(TouchInputQueue.Event.Up(6550L))
+        queue.drainTo(
+            effects = fx,
+            config = cfg,
+            offsetX = 0f,
+            offsetY = 0f,
+            screenAspect = 9f / 16f,
+            imageAspect = 9f / 16f,
+            wipeEnabled = false,
+            burstEnabled = true,
+            pointerEnabled = false,
+            wipeDepth = 0.65f,
+            burstDepth = 0.02f,
+            pointerDepth = 0.5f,
+            params = params,
+            dayNightEnabled = true,
+        )
+        assertEquals(0f, fx.timeTarget, 1e-5f)
+
+        // Switching wallpaper resets both to 0
+        fx.swipeDay(1f)
+        fx.update(0.5f, 7000L, params)
+        assertTrue(fx.timeOfDay > 0f)
+        fx.reset()
+        assertEquals(0f, fx.timeOfDay, 1e-6f)
+        assertEquals(0f, fx.timeTarget, 1e-6f)
+    }
+
+    @Test
+    fun touchEffects_weakestSlotProtectsLargeFreshBurst() {
+        val fx = TouchEffects()
+        // Slot 0: big charged burst (size 2.0, fresh)
+        fx.startCharge(TouchEffects.Point(0.5f, 0.8f), 0L)
+        fx.releaseCharge(1500L)
+        // Slot 1..3: quick taps (size 0.7), advance age on slot 2 so it is weakest
+        fx.startCharge(TouchEffects.Point(0.2f, 0.5f), 1600L)
+        fx.releaseCharge(1650L)
+        fx.startCharge(TouchEffects.Point(0.3f, 0.5f), 1700L)
+        fx.releaseCharge(1750L)
+        fx.bursts[2].age = 2.8f
+        fx.startCharge(TouchEffects.Point(0.4f, 0.5f), 1800L)
+        fx.releaseCharge(1850L)
+
+        // New tap should replace slot 2 (weakest), NOT slot 0 (big fresh burst)
+        fx.startCharge(TouchEffects.Point(0.8f, 0.4f), 2000L)
+        fx.releaseCharge(2050L)
+        assertEquals(2f, fx.bursts[0].size, 1e-4f)
+        assertEquals(0.8f, fx.bursts[2].x, 1e-4f)
     }
 }

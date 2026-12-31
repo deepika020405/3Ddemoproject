@@ -29,6 +29,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
 
     private val depthRenderer = DepthRenderer(context)
     private val motion = MotionController()
+    private var lastActivePackId: String? = null
     private val touchEffects = TouchEffects()
     private val cybercityEffects = CybercityEffects()
     private val cybercityState = CybercityEffects.FrameState()
@@ -283,9 +284,13 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
             depthRenderer.applyPendingShader()
             val packChanged = depthRenderer.applyPendingPack()
             if (packChanged) {
-                touchQueue.clear()
-                touchEffects.reset()
-                cybercityEffects.reset()
+                val loadedId = depthRenderer.currentPackId
+                if (loadedId != lastActivePackId) {
+                    touchQueue.clear()
+                    touchEffects.reset()
+                    cybercityEffects.reset()
+                    lastActivePackId = loadedId
+                }
             }
             val activeConfig = config
             val nowNanos = System.nanoTime()
@@ -323,6 +328,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 burstDepth = activeConfig.floatValue("burstDepth", activeMeta, TouchEffects.FIREWORK_DEPTH),
                 pointerDepth = activeConfig.floatValue("touchDepth", activeMeta, TouchEffects.DEFAULT_TOUCH_DEPTH),
                 params = touchParams,
+                dayNightEnabled = activeConfig.hasDayNight,
                 preDrained = touchBatch,
             )
             if (touchEffects.update(dt, nowMs, touchParams)) {
@@ -371,6 +377,7 @@ class DepthPreviewView(context: Context) : GLSurfaceView(context) {
                 clockHands = clockHands,
                 touch = touchBuffer,
                 touchVel = touchVelBuffer,
+                timeOfDay = touchEffects.timeOfDay,
                 cybercity = cybercityState,
             )
         }
