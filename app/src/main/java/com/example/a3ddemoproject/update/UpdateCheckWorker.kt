@@ -107,30 +107,51 @@ class UpdateCheckWorker(
         }
 
         var shaderSucceeded = true
+        var shaderUpdated = false
+        var syncedShaderVersion: String? = null
         if (shouldCheckShader) {
             val shaderResult = ShaderSyncManager.sync(applicationContext)
             shaderSucceeded = shaderResult.status != ShaderSyncManager.SyncStatus.ERROR &&
                 shaderResult.status != ShaderSyncManager.SyncStatus.HASH_MISMATCH
+            shaderUpdated = shaderResult.updated
+            syncedShaderVersion = shaderResult.version ?: shaderVersionToSave
             if (shaderSucceeded && shaderVersionToSave != null) {
                 prefs.edit().putString(KEY_LAST_SHADER_VERSION, shaderVersionToSave).apply()
             }
         }
 
         var packsSucceeded = true
+        var newPackIdsFromSync: List<String> = emptyList()
+        var updatedPackIdsFromSync: List<String> = emptyList()
+        var syncedPacksVersion: String? = packsVersionToSave
         if (shouldCheckPacks) {
             val syncResult = PackSyncManager.sync(applicationContext)
             packsSucceeded = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
                 syncResult.status != PackSyncManager.SyncStatus.PARTIAL_FAILURE
-            if (syncResult.newPackIds.isNotEmpty()) {
+            newPackIdsFromSync = syncResult.newPackIds
+            updatedPackIdsFromSync = syncResult.updatedPackIds
+            syncedPacksVersion = packsVersionToSave ?: syncResult.version
+            if (newPackIdsFromSync.isNotEmpty()) {
                 notifyNewPacks(
                     context = applicationContext,
-                    newPackIds = syncResult.newPackIds,
-                    packsVersion = packsVersionToSave,
+                    newPackIds = newPackIdsFromSync,
+                    packsVersion = syncedPacksVersion,
                 )
             }
             if (packsSucceeded && packsVersionToSave != null) {
                 prefs.edit().putString(KEY_LAST_PACKS_VERSION, packsVersionToSave).apply()
             }
+        }
+
+        if (shaderUpdated || updatedPackIdsFromSync.isNotEmpty()) {
+            notifyEffectsUpdated(
+                context = applicationContext,
+                updatedPackIds = updatedPackIdsFromSync,
+                packsVersion = syncedPacksVersion,
+                shaderUpdated = shaderUpdated,
+                shaderVersion = syncedShaderVersion,
+                newPacksAlreadyNotified = newPackIdsFromSync.isNotEmpty(),
+            )
         }
 
         var updateCheckSucceeded = true
@@ -183,6 +204,8 @@ class UpdateCheckWorker(
         private const val PREFS_NAME = "auradepth_updates"
         private const val KEY_LAST_NOTIFIED_VERSION_CODE = "last_notified_version_code"
         private const val KEY_LAST_NOTIFIED_PACKS_VERSION = "last_notified_packs_version"
+        private const val KEY_LAST_NOTIFIED_EFFECTS_PACKS_VERSION = "last_notified_effects_packs_version"
+        private const val KEY_LAST_NOTIFIED_SHADER_VERSION = "last_notified_shader_version"
         private const val KEY_LAST_PACKS_VERSION = "last_packs_version"
         private const val KEY_LAST_SHADER_VERSION = "last_shader_version"
         private const val KEY_LAST_APP_VERSION_CODE = "last_app_version_code"
@@ -195,6 +218,7 @@ class UpdateCheckWorker(
         private const val NOTIFICATION_ID_PACKS = 1001
         private const val NOTIFICATION_ID_APP_UPDATE = 1002
         private const val NOTIFICATION_ID_APP_UPDATE_DOWNLOAD = 1003
+        private const val NOTIFICATION_ID_EFFECTS = 1004
         private const val MAX_RETRY_ATTEMPTS = 3
 
         fun enqueue(context: Context) {
@@ -288,6 +312,79 @@ class UpdateCheckWorker(
                     }
                 }
                 .apply()
+        }
+
+        /**
+         * Posts one notification when existing wallpaper effects/configs or the OTA shader update.
+         * Records the very first shader version silently so fresh installs don't spam.
+         */
+        fun notifyEffectsUpdated(
+            context: Context,
+            updatedPackIds: List<String>,
+            packsVersion: String?,
+            shaderUpdated: Boolean,
+            shaderVersion: String?,
+            newPacksAlreadyNotified: Boolean = false,
+        ) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastNotifiedShader = prefs.getString(KEY_LAST_NOTIFIED_SHADER_VERSION, null)
+            val lastNotifiedEffectsPacks = prefs.getString(KEY_LAST_NOTIFIED_EFFECTS_PACKS_VERSION, null)
+            val lastNotifiedNewPacks = prefs.getString(KEY_LAST_NOTIFIED_PACKS_VERSION, null)
+
+            var shouldNotifyShader = false
+            var seedShaderBaseline = false
+            if (shaderUpdated && !shaderVersion.isNullOrBlank()) {
+                when {
+                    lastNotifiedShader == null -> seedShaderBaseline = true
+                    shaderVersion != lastNotifiedShader -> shouldNotifyShader = true
+                }
+            }
+
+            val sameAsNotifiedPacks = packsVersion != null &&
+                (packsVersion == lastNotifiedEffectsPacks || packsVersion == lastNotifiedNewPacks)
+            val shouldNotifyPacks = updatedPackIds.isNotEmpty() &&
+                !newPacksAlreadyNotified &&
+                !sameAsNotifiedPacks
+
+            if (!shouldNotifyShader && !shouldNotifyPacks) {
+                if (seedShaderBaseline && shaderVersion != null) {
+                    prefs.edit().putString(KEY_LAST_NOTIFIED_SHADER_VERSION, shaderVersion).apply()
+                }
+                return
+            }
+
+            val count = updatedPackIds.size
+            val (title, body) = when {
+                shouldNotifyShader && shouldNotifyPacks -> {
+                    val packLabel = if (count == 1) "1 wallpaper" else "$count wallpapers"
+                    "New effects updated" to "New 3D effects and $packLabel have been updated."
+                }
+                shouldNotifyShader -> {
+                    "New effects updated" to "New 3D wallpaper effects are ready to preview."
+                }
+                else -> {
+                    val packLabel = if (count == 1) "1 wallpaper's" else "$count wallpapers'"
+                    "Wallpaper effects updated" to "$packLabel effects have been updated."
+                }
+            }
+
+            val shown = showNotification(
+                context = context,
+                id = NOTIFICATION_ID_EFFECTS,
+                channelId = WALLPAPER_CHANNEL_ID,
+                title = title,
+                body = body,
+            )
+            if (!shown) return
+
+            prefs.edit().apply {
+                if ((shouldNotifyShader || seedShaderBaseline) && !shaderVersion.isNullOrBlank()) {
+                    putString(KEY_LAST_NOTIFIED_SHADER_VERSION, shaderVersion)
+                }
+                if (shouldNotifyPacks && packsVersion != null) {
+                    putString(KEY_LAST_NOTIFIED_EFFECTS_PACKS_VERSION, packsVersion)
+                }
+            }.apply()
         }
 
         /** Shows or defers an app-update notification according to `notBefore`. */

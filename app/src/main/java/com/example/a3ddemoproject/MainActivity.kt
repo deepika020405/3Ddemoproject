@@ -356,17 +356,25 @@ private fun DepthWallpaperApp(
         var packsOk = !shouldCheckPacks
         var shaderOk = !shouldCheckShader
         var updateOk = !shouldCheckUpdate
+        var newPacksNotified = false
+        var updatedPackIdsForNotify: List<String> = emptyList()
+        var syncedPacksVersionForNotify: String? = packsVersionToSave
+        var shaderUpdatedForNotify = false
+        var syncedShaderVersionForNotify: String? = shaderVersionToSave
 
         val packsJob = if (shouldCheckPacks) {
             launch {
                 val syncResult = PackSyncManager.sync(context)
                 packsOk = syncResult.status != PackSyncManager.SyncStatus.ERROR &&
                     syncResult.status != PackSyncManager.SyncStatus.PARTIAL_FAILURE
+                updatedPackIdsForNotify = syncResult.updatedPackIds
+                syncedPacksVersionForNotify = packsVersionToSave ?: syncResult.version
                 if (syncResult.newPackIds.isNotEmpty()) {
+                    newPacksNotified = true
                     UpdateCheckWorker.notifyNewPacks(
                         context = context,
                         newPackIds = syncResult.newPackIds,
-                        packsVersion = packsVersionToSave,
+                        packsVersion = syncedPacksVersionForNotify,
                     )
                 }
                 if (syncResult.changed || appUpgraded) {
@@ -392,6 +400,8 @@ private fun DepthWallpaperApp(
                 val shaderResult = ShaderSyncManager.sync(context)
                 shaderOk = shaderResult.status != ShaderSyncManager.SyncStatus.ERROR &&
                     shaderResult.status != ShaderSyncManager.SyncStatus.HASH_MISMATCH
+                shaderUpdatedForNotify = shaderResult.updated
+                syncedShaderVersionForNotify = shaderResult.version ?: shaderVersionToSave
                 if (shaderOk && shaderVersionToSave != null) {
                     UpdateCheckWorker.saveSyncStateSnapshot(
                         context = context,
@@ -440,6 +450,16 @@ private fun DepthWallpaperApp(
         packsJob?.join()
         shaderJob?.join()
         updateJob?.join()
+        if (shaderUpdatedForNotify || updatedPackIdsForNotify.isNotEmpty()) {
+            UpdateCheckWorker.notifyEffectsUpdated(
+                context = context,
+                updatedPackIds = updatedPackIdsForNotify,
+                packsVersion = syncedPacksVersionForNotify,
+                shaderUpdated = shaderUpdatedForNotify,
+                shaderVersion = syncedShaderVersionForNotify,
+                newPacksAlreadyNotified = newPacksNotified,
+            )
+        }
         if (packsOk && shaderOk && updateOk) {
             UpdateCheckWorker.saveSyncStateSnapshot(
                 context = context,

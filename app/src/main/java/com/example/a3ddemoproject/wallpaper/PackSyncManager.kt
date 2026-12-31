@@ -261,6 +261,7 @@ object PackSyncManager {
         val activePackChanged: Boolean = false,
         val activePackFilesChanged: Boolean = false,
         val newPackIds: List<String> = emptyList(),
+        val updatedPackIds: List<String> = emptyList(),
         val version: String? = null,
     )
 
@@ -549,6 +550,7 @@ object PackSyncManager {
             val serverIds = serverPacks.map { it.entry.id }
             val serverIdSet = serverIds.toSet()
             val updatedEntries = mutableListOf<ManifestPack>()
+            val existingUpdatedIds = mutableListOf<String>()
             var allSucceeded = true
             var anyManifestChange = false
             var activePackChanged = false
@@ -601,6 +603,9 @@ object PackSyncManager {
                     }
                     updatedEntries += entry
                     anyManifestChange = true
+                    if (oldPack != null) {
+                        existingUpdatedIds += entry.id
+                    }
                     if (entry.id == activePackId) {
                         activePackChanged = true
                         if (plan.filesToDownload.isNotEmpty() || plan.filesToDelete.isNotEmpty()) {
@@ -676,6 +681,7 @@ object PackSyncManager {
                 activePackChanged = activePackChanged,
                 activePackFilesChanged = activePackFilesChanged,
                 newPackIds = newPackIds,
+                updatedPackIds = if (oldManifest == null) emptyList() else existingUpdatedIds.distinct(),
                 version = nextManifest.version,
             )
         }
