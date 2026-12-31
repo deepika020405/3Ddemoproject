@@ -62,6 +62,9 @@ class CybercityEffects {
     // ---- Puddle rings (`uRings[6]`) ----
     private val rings = Array(MAX_RINGS) { Ring() }
     private var nextRingSlot = 0
+    private var lastRingAtMs = 0L
+    private var lastRingSx = -1f
+    private var lastRingSy = -1f
 
     // ---- Hovercar (`uCar`, `uDrive`, `uPaint`) ----
     private var carHolding = false
@@ -71,6 +74,7 @@ class CybercityEffects {
     private var carEngineState = 0 // 0 = normal, 1 = full, -1 = asleep
     private var carEngine = 0f
     private var carHeadlights = 0f
+    private var headlightBlinkElapsed = -1f // >= 0 while playing the double-blink startup
     private var carBoostCharge = 0f
     private var carBoost = 0f
     private var carShiftX = 0f
@@ -99,6 +103,7 @@ class CybercityEffects {
             carHolding ||
             carBoostCharge > 0.001f ||
             carBoost > 0.001f ||
+            headlightBlinkElapsed >= 0f ||
             paintSpread < 1f ||
             rings.any { it.strength > 0f }
 
@@ -126,6 +131,9 @@ class CybercityEffects {
             r.strength = 0f
         }
         nextRingSlot = 0
+        lastRingAtMs = 0L
+        lastRingSx = -1f
+        lastRingSy = -1f
 
         carHolding = false
         carHoldStartMs = 0L
@@ -134,6 +142,7 @@ class CybercityEffects {
         carEngineState = 0
         carEngine = 0f
         carHeadlights = 0f
+        headlightBlinkElapsed = -1f
         carBoostCharge = 0f
         carBoost = 0f
         carShiftX = 0f
@@ -169,7 +178,16 @@ class CybercityEffects {
                     screenAspect = screenAspect,
                     imageAspect = imageAspect,
                 )
-                is TouchInputQueue.Event.Move -> onMove(event.sx, event.sy)
+                is TouchInputQueue.Event.Move -> onMove(
+                    sx = event.sx,
+                    sy = event.sy,
+                    nowMs = event.atMs,
+                    config = config,
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                    screenAspect = screenAspect,
+                    imageAspect = imageAspect,
+                )
                 is TouchInputQueue.Event.Up -> onUp(
                     nowMs = event.atMs,
                     config = config,
@@ -237,7 +255,7 @@ class CybercityEffects {
                 out.rings[o] = r.x
                 out.rings[o + 1] = r.y
                 out.rings[o + 2] = r.age
-                out.rings[o + 3] = r.strength
+                out.rings[o + 3] = r.strength * config.puddles
             } else {
                 out.rings[o] = 0f
                 out.rings[o + 1] = 0f
@@ -253,8 +271,8 @@ class CybercityEffects {
             out.car[3] = carGrowth
             out.drive[0] = if (config.engine > 0f) carEngine else 0f
             out.drive[1] = if (config.engine > 0f) carHeadlights else 0f
-            out.drive[2] = if (config.boost > 0f) carBoostCharge else 0f
-            out.drive[3] = if (config.boost > 0f) carBoost else 0f
+            out.drive[2] = if (config.boost > 0f) carBoostCharge * config.boost else 0f
+            out.drive[3] = if (config.boost > 0f) carBoost * config.boost else 0f
             if (config.paint > 0f) {
                 out.paint[0] = paintPrev.toFloat()
                 out.paint[1] = paintCurr.toFloat()
@@ -293,42 +311,52 @@ class CybercityEffects {
         lastSx = sx
         lastSy = sy
 
-        val onCar = if (config.hover > 0f) {
-            val pt = TouchEffects.touchToImage(
-                sx, sy, CAR_DEPTH, offsetX, offsetY, screenAspect, imageAspect, config,
-            )
-            inAreaUv(pt, config.carArea)
-        } else {
-            false
-        }
-
-        if (config.hover > 0f && onCar) {
-            carHolding = config.boost > 0f
+        // Hovercar boost charges on a hold anywhere on screen.
+        if (config.hover > 0f && config.boost > 0f) {
+            carHolding = true
             carHoldStartMs = nowMs
             carHoldStartX = sx
             carHoldMoved = false
             return
         }
 
-        if (config.overcharge > 0f) {
-            val pt = TouchEffects.touchToImage(
-                sx, sy, 0.25f, offsetX, offsetY, screenAspect, imageAspect, config,
-            )
-            val inPower = inAreaUv(pt, config.powerArea)
-            val inLantern = config.lantern > 0f && inAreaUv(pt, config.lanternArea)
-            if (inPower && !inLantern) {
-                powerHolding = true
-                powerHoldStartMs = nowMs
-            }
+        val inLantern = config.lantern > 0f && inAreaUv(
+            TouchEffects.touchToImage(
+                sx, sy, 0.4f, offsetX, offsetY, screenAspect, imageAspect, config,
+            ),
+            config.lanternArea,
+        )
+
+        // Finger on the wet street makes ripples immediately (not on top of the lantern).
+        if (config.puddles > 0f && !inLantern) {
+            maybeSpawnPuddleRing(sx, sy, nowMs, config, offsetX, offsetY, screenAspect, imageAspect, force = true)
+        }
+
+        // Overcharge holds anywhere outside the lantern.
+        if (config.overcharge > 0f && !inLantern) {
+            powerHolding = true
+            powerHoldStartMs = nowMs
         }
     }
 
-    private fun onMove(sx: Float, sy: Float) {
+    private fun onMove(
+        sx: Float,
+        sy: Float,
+        nowMs: Long,
+        config: WallpaperConfig,
+        offsetX: Float,
+        offsetY: Float,
+        screenAspect: Float,
+        imageAspect: Float,
+    ) {
         if (!downActive) return
         lastSx = sx
         lastSy = sy
         if (carHolding && abs(sx - carHoldStartX) > PAINT_SWIPE_THRESHOLD) {
             carHoldMoved = true
+        }
+        if (config.puddles > 0f) {
+            maybeSpawnPuddleRing(sx, sy, nowMs, config, offsetX, offsetY, screenAspect, imageAspect, force = false)
         }
     }
 
@@ -348,18 +376,28 @@ class CybercityEffects {
         val isSwipeX = abs(dx) > PAINT_SWIPE_THRESHOLD && abs(dx) > abs(dy) * 1.2f
         val isTap = heldMs < LONG_HOLD_MS && abs(dx) < TAP_SLOP && abs(dy) < TAP_SLOP
 
-        // 1. Hovercar interactions (`paint` swipe, `boost` release, `engine` tap)
+        // 1. Hovercar interactions (`paint` swipe over car, `boost` release, `engine` tap)
         if (config.hover > 0f) {
-            val ptCar = TouchEffects.touchToImage(
+            val ptCarDown = TouchEffects.touchToImage(
                 downSx, downSy, CAR_DEPTH, offsetX, offsetY, screenAspect, imageAspect, config,
             )
-            val wasCarDown = inAreaUv(ptCar, config.carArea)
+            val ptCarUp = TouchEffects.touchToImage(
+                lastSx, lastSy, CAR_DEPTH, offsetX, offsetY, screenAspect, imageAspect, config,
+            )
+            val ptCarMid = TouchEffects.Point(
+                (ptCarDown.x + ptCarUp.x) * 0.5f,
+                (ptCarDown.y + ptCarUp.y) * 0.5f,
+            )
+            val wasCarDown = inAreaUv(ptCarDown, config.carArea)
+            val swipedOverCar = wasCarDown ||
+                inAreaUv(ptCarUp, config.carArea) ||
+                inAreaUv(ptCarMid, config.carArea)
             val wasBoostHolding = carHolding
             val charge = carBoostCharge
             carHolding = false
             carHoldMoved = false
 
-            if (config.paint > 0f && isSwipeX) {
+            if (config.paint > 0f && isSwipeX && swipedOverCar) {
                 paintPrev = paintCurr
                 val dir = if (dx > 0f) 1 else -1
                 paintCurr = (paintCurr + dir + PAINT_COUNT) % PAINT_COUNT
@@ -379,10 +417,17 @@ class CybercityEffects {
             }
             carBoostCharge = 0f
             if (wasCarDown && config.engine > 0f && isTap) {
+                val prevState = carEngineState
                 carEngineState = when (carEngineState) {
                     0 -> 1
                     1 -> -1
                     else -> 0
+                }
+                // Blink headlights twice when the engine starts / wakes up.
+                if (carEngineState == 1 || (prevState == -1 && carEngineState == 0)) {
+                    headlightBlinkElapsed = 0f
+                } else if (carEngineState == -1) {
+                    headlightBlinkElapsed = -1f
                 }
                 return
             }
@@ -413,20 +458,12 @@ class CybercityEffects {
             }
         }
 
-        // 4. Puddle tap ring (depth rises from 0 at horizon top to PUDDLE_NEAR at bottom)
+        // 4. Puddle tap fallback (if not already spawned on down)
         if (config.puddles > 0f) {
-            val pArea = config.puddleArea.toUvArray() // x0, y0(bottom), x1, y1(top)
-            val approxPt = TouchEffects.touchToImage(
-                lastSx, lastSy, PUDDLE_NEAR * 0.5f, offsetX, offsetY, screenAspect, imageAspect, config,
+            val spawned = maybeSpawnPuddleRing(
+                lastSx, lastSy, nowMs, config, offsetX, offsetY, screenAspect, imageAspect, force = false,
             )
-            val f = ((pArea[3] - approxPt.y) / max(pArea[3] - pArea[1], 0.001f)).coerceIn(0f, 1f)
-            val pt = TouchEffects.touchToImage(
-                lastSx, lastSy, PUDDLE_NEAR * f, offsetX, offsetY, screenAspect, imageAspect, config,
-            )
-            if (inAreaUv(pt, config.puddleArea)) {
-                spawnRing(pt.x, pt.y)
-                return
-            }
+            if (spawned) return
         }
 
         // 5. Drone tap summon (upper area / sky)
@@ -453,6 +490,38 @@ class CybercityEffects {
         dronePrevX = droneStartX
         droneLight = 0f
         droneBank = 0f
+    }
+
+    private fun maybeSpawnPuddleRing(
+        sx: Float,
+        sy: Float,
+        nowMs: Long,
+        config: WallpaperConfig,
+        offsetX: Float,
+        offsetY: Float,
+        screenAspect: Float,
+        imageAspect: Float,
+        force: Boolean,
+    ): Boolean {
+        if (!force && nowMs > 0L && nowMs - lastRingAtMs < RING_MOVE_MIN_MS) return false
+        val dx = sx - lastRingSx
+        val dy = sy - lastRingSy
+        if (!force && lastRingSx >= 0f && (dx * dx + dy * dy) < RING_MOVE_MIN_DIST_SQ) return false
+
+        val pArea = config.puddleArea.toUvArray() // x0, y0(bottom), x1, y1(top)
+        val approxPt = TouchEffects.touchToImage(
+            sx, sy, PUDDLE_NEAR * 0.5f, offsetX, offsetY, screenAspect, imageAspect, config,
+        )
+        val f = ((pArea[3] - approxPt.y) / max(pArea[3] - pArea[1], 0.001f)).coerceIn(0f, 1f)
+        val pt = TouchEffects.touchToImage(
+            sx, sy, PUDDLE_NEAR * f, offsetX, offsetY, screenAspect, imageAspect, config,
+        )
+        if (!inAreaUv(pt, config.puddleArea)) return false
+        spawnRing(pt.x, pt.y)
+        lastRingAtMs = nowMs
+        lastRingSx = sx
+        lastRingSy = sy
+        return true
     }
 
     private fun spawnRing(x: Float, y: Float) {
@@ -550,7 +619,23 @@ class CybercityEffects {
         val k = 1f - exp(-dt * 6f)
         val engineTarget = carEngineState.toFloat()
         carEngine += (engineTarget - carEngine) * k
-        carHeadlights += (engineTarget - carHeadlights) * k
+        if (headlightBlinkElapsed >= 0f) {
+            headlightBlinkElapsed += dt
+            val t = headlightBlinkElapsed
+            carHeadlights = when {
+                t < 0.12f -> 1f
+                t < 0.24f -> 0f
+                t < 0.36f -> 1f
+                t < 0.48f -> 0f
+                t < HEADLIGHT_BLINK_SEC -> 1f
+                else -> {
+                    headlightBlinkElapsed = -1f
+                    engineTarget
+                }
+            }
+        } else {
+            carHeadlights += (engineTarget - carHeadlights) * k
+        }
 
         if (paintSpread < 1f) {
             paintSpread = min(1f, paintSpread + dt / PAINT_SPREAD_SEC)
@@ -586,8 +671,12 @@ class CybercityEffects {
 
         private const val BOOST_CHARGE_SEC = 1.1f
         private const val BOOST_DECAY_SEC = 1.4f
+        private const val HEADLIGHT_BLINK_SEC = 0.72f
         private const val PAINT_SPREAD_SEC = 0.85f
         private const val PAINT_COUNT = 5 // 0 = original + 4 chameleon tints in parallax.frag
+
+        private const val RING_MOVE_MIN_MS = 180L
+        private const val RING_MOVE_MIN_DIST_SQ = 0.035f * 0.035f
 
         private const val LONG_HOLD_MS = 250L
         private const val PAINT_SWIPE_THRESHOLD = 0.09f

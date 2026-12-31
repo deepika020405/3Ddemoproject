@@ -69,6 +69,9 @@ class DepthRenderer(context: Context) {
     private var surfaceWidth = 0
     private var surfaceHeight = 0
 
+    val currentPackId: String?
+        get() = loadedPackId
+
     val imageAspect: Float
         get() = if (imageHeight > 0) imageWidth.toFloat() / imageHeight.toFloat() else 9f / 16f
 
@@ -97,11 +100,13 @@ class DepthRenderer(context: Context) {
     private var uBursts = -1
     private var uTouch = -1
     private var uTouchVel = -1
+    private var uTimeOfDay = -1
     private var uClockHands = -1
     private var uDrone = -1
     private var uPower = -1
     private var uLantern = -1
     private var uRings = -1
+    private var uHover = -1
     private var uCar = -1
     private var uDrive = -1
     private var uPaint = -1
@@ -224,6 +229,7 @@ class DepthRenderer(context: Context) {
         }
         uTouch = GLES20.glGetUniformLocation(program, "uTouch")
         uTouchVel = GLES20.glGetUniformLocation(program, "uTouchVel")
+        uTimeOfDay = GLES20.glGetUniformLocation(program, "uTimeOfDay")
         uClockHands = GLES20.glGetUniformLocation(program, "uClockHands")
         uDrone = GLES20.glGetUniformLocation(program, "uDrone")
         uPower = GLES20.glGetUniformLocation(program, "uPower")
@@ -231,6 +237,7 @@ class DepthRenderer(context: Context) {
         uRings = GLES20.glGetUniformLocation(program, "uRings").let { loc ->
             if (loc >= 0) loc else GLES20.glGetUniformLocation(program, "uRings[0]")
         }
+        uHover = GLES20.glGetUniformLocation(program, "uHover")
         uCar = GLES20.glGetUniformLocation(program, "uCar")
         uDrive = GLES20.glGetUniformLocation(program, "uDrive")
         uPaint = GLES20.glGetUniformLocation(program, "uPaint")
@@ -407,6 +414,7 @@ class DepthRenderer(context: Context) {
         clockHands: FloatArray = EMPTY_CLOCK_HANDS,
         touch: FloatArray = EMPTY_TOUCH,
         touchVel: FloatArray = EMPTY_TOUCH_VEL,
+        timeOfDay: Float = 0f,
         cybercity: CybercityEffects.FrameState? = null,
     ) {
         if (!isReady) {
@@ -459,6 +467,9 @@ class DepthRenderer(context: Context) {
         if (uTouchVel >= 0) {
             GLES20.glUniform2f(uTouchVel, touchVel[0], touchVel[1])
         }
+        if (uTimeOfDay >= 0) {
+            GLES20.glUniform1f(uTimeOfDay, timeOfDay.coerceIn(-1f, 1f))
+        }
         GLES20.glUniform3f(uClockHands, clockHands[0], clockHands[1], clockHands[2])
         val cc = cybercity ?: EMPTY_CYBERCITY
         if (uDrone >= 0) {
@@ -473,6 +484,10 @@ class DepthRenderer(context: Context) {
         if (uRings >= 0) {
             GLES20.glUniform4fv(uRings, CybercityEffects.MAX_RINGS, cc.rings, 0)
         }
+        if (uHover >= 0) {
+            // uHover must be 0 when the pack has no bg.webp (CLAUDE.md 28 Dec update).
+            GLES20.glUniform1f(uHover, if (activeBg) config.hover else 0f)
+        }
         if (uCar >= 0) {
             GLES20.glUniform4f(uCar, cc.car[0], cc.car[1], cc.car[2], cc.car[3])
         }
@@ -482,7 +497,7 @@ class DepthRenderer(context: Context) {
         if (uPaint >= 0) {
             GLES20.glUniform4f(uPaint, cc.paint[0], cc.paint[1], cc.paint[2], cc.paint[3])
         }
-        if (uCarLights >= 0 && config.hover > 0f) {
+        if (uCarLights >= 0 && activeBg && config.hover > 0f) {
             GLES20.glUniform2fv(uCarLights, 5, config.carLightsUniform(), 0)
         }
         // Preview-only debug view in the web app; always off here (CLAUDE.md section 4).

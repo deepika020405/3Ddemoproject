@@ -146,6 +146,7 @@ class ShaderSyncAndUnlockTest {
         )
         assertTrue("uTouch" in ShaderUniformMath.RESERVED_UNIFORMS)
         assertTrue("uTouchVel" in ShaderUniformMath.RESERVED_UNIFORMS)
+        assertTrue("uTimeOfDay" in ShaderUniformMath.RESERVED_UNIFORMS)
         // CPU-only keys stay excluded; shader-read depth/timing uniforms must bind dynamically.
         assertTrue("wipeRefreezeSec" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
         assertTrue("wipeRadius" in ShaderUniformMath.NON_DYNAMIC_CONFIG_KEYS)
@@ -268,6 +269,19 @@ class ShaderSyncAndUnlockTest {
         assertEquals("revoked", UnlockCodeManager.mapErrorResponse(410, null).reason)
         assertEquals("rate_limited", UnlockCodeManager.mapErrorResponse(429, null).reason)
         assertEquals("unavailable", UnlockCodeManager.mapErrorResponse(500, null).reason)
+    }
+
+    @Test
+    fun unlockCodeManager_removesOnlyOnExplicitDeleteOrRevoke() {
+        assertTrue(UnlockCodeManager.shouldRemoveOnRefreshError(404, null))
+        assertTrue(UnlockCodeManager.shouldRemoveOnRefreshError(404, """{"reason":"not_found"}"""))
+        assertTrue(UnlockCodeManager.shouldRemoveOnRefreshError(410, null))
+        assertTrue(UnlockCodeManager.shouldRemoveOnRefreshError(410, """{"reason":"deleted"}"""))
+        assertFalse(UnlockCodeManager.shouldRemoveOnRefreshError(400, null))
+        assertFalse(UnlockCodeManager.shouldRemoveOnRefreshError(403, null))
+        assertFalse(UnlockCodeManager.shouldRemoveOnRefreshError(429, null))
+        assertFalse(UnlockCodeManager.shouldRemoveOnRefreshError(500, null))
+        assertFalse(UnlockCodeManager.shouldRemoveOnRefreshError(503, null))
     }
 
     @Test

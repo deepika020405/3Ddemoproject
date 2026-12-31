@@ -468,6 +468,51 @@ object PackSyncManager {
         }
     }
 
+    /**
+     * Removes a deleted/revoked unlocked custom wallpaper (`source = "code"`) from `manifest.json`
+     * and deletes its local folder unless it is currently set as the active wallpaper.
+     */
+    suspend fun removeUnlockedPack(
+        context: Context,
+        packId: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val appContext = context.applicationContext
+            val oldManifest = readManifest(appContext) ?: return@withLock false
+            val target = oldManifest.packs.firstOrNull { it.id == packId && it.isCustomUnlocked }
+            if (target == null) {
+                runCatching { Log.w(TAG, "removeUnlockedPack: $packId not found as custom unlocked pack") }
+                return@withLock false
+            }
+
+            val nextPacks = oldManifest.packs.filterNot { it.id == target.id && it.isCustomUnlocked }
+            val nextManifest = PackManifest(
+                etag = oldManifest.etag,
+                version = oldManifest.version,
+                packs = nextPacks,
+                knownPackIds = oldManifest.knownPackIds - target.id,
+            )
+            if (!writeTextAtomically(manifestFile(appContext), nextManifest.toJson().toString(2))) {
+                runCatching { Log.w(TAG, "removeUnlockedPack: failed to write manifest for $packId") }
+                return@withLock false
+            }
+
+            val store = WallpaperStore(appContext)
+            var deletedDir = false
+            if (store.selectedPackId != target.id) {
+                val packDir = File(wallpapersDir(appContext), target.id)
+                if (packDir.exists()) {
+                    deletedDir = packDir.deleteRecursively()
+                }
+            }
+            WallpaperPacks.invalidateCache()
+            runCatching {
+                Log.i(TAG, "removed unlocked pack $packId (remaining=${nextPacks.size}, deletedDir=$deletedDir)")
+            }
+            true
+        }
+    }
+
     suspend fun sync(
         context: Context,
         baseUrl: String = BuildConfig.SUPPORT_WEBSITE_URL,

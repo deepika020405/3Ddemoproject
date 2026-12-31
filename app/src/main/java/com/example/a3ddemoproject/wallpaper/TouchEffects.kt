@@ -2,6 +2,7 @@ package com.example.a3ddemoproject.wallpaper
 
 import java.util.Calendar
 import java.util.TimeZone
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
@@ -43,7 +44,7 @@ object WallpaperFraming {
         val safeZoom = max(config.zoom, 0.001f)
         val safeUnlock = max(unlock, 0.001f)
         val c = cover(screenAspect, imageAspect)
-        val smart = config.smartFit
+        val smart = config.smartFit && config.hover <= 0f
         val s = config.subject
         val shift = config.maxShift
 
@@ -117,7 +118,6 @@ class TouchEffects {
     private var nextSlot = 0
 
     // Live pointer state for `uTouch = (x, y, presence, age)` and `uTouchVel = (vx, vy)`.
-    private var pointerSeen = false
     private var pointerActive = false
     private var pointerX = 0f
     private var pointerY = 0f
@@ -127,12 +127,20 @@ class TouchEffects {
     private var pointerVelY = 0f
     private var pointerLastMs = 0L
 
-    /** True while wiped frost is refreezing, a burst is active, or the live pointer is active/fading. */
+    // Day/night swipe state for `uTimeOfDay` (-1 = night, 0 = sunset, +1 = day).
+    var timeOfDay: Float = 0f
+        private set
+    var timeTarget: Float = 0f
+        private set
+    private var daySwipe: Point? = null
+
+    /** True while wiped frost is refreezing, a burst is active, the pointer is down/fading, or day/night is easing. */
     val isAnimating: Boolean
-        get() = wiped || wipeDirty || charge != null || pointerActive || pointerSeen ||
+        get() = wiped || wipeDirty || charge != null || pointerActive || pointerDown > 0f ||
+            abs(timeTarget - timeOfDay) > 0f ||
             bursts.any { it.size > 0f }
 
-    /** Clears wiped mask, active bursts, and live pointer (call when switching packs). */
+    /** Clears wiped mask, active bursts, live pointer, and day/night state (call when switching packs). */
     fun reset() {
         level.fill(0f)
         wipe.fill(0)
@@ -148,6 +156,9 @@ class TouchEffects {
             bursts[i].size = 0f
         }
         clearPointer()
+        timeOfDay = 0f
+        timeTarget = 0f
+        daySwipe = null
     }
 
     /** Finger on the glass/trail layer at `p`: wipes from the last point to here. */
@@ -169,14 +180,21 @@ class TouchEffects {
         lastWipe = null
     }
 
-    /** Finger down for a tap/hold burst slot. */
-    fun startCharge(p: Point, nowMs: Long) {
-        charge = Charge(at = p, sinceMs = nowMs, slot = nextSlot)
-        nextSlot = (nextSlot + 1) % MAX_BURSTS
+    /** Finger down for a tap/hold burst slot. Picks an empty or weakest burst slot so taps don't cut off a charged hold. */
+    fun startCharge(p: Point, nowMs: Long, params: Params = DEFAULT_PARAMS) {
+        val slot = weakestSlot(params)
+        charge = Charge(at = p, sinceMs = nowMs, slot = slot)
+        nextSlot = (slot + 1) % MAX_BURSTS
     }
 
     fun moveCharge(p: Point) {
         charge?.at = p
+    }
+
+    /** Drops any in-progress burst charge without firing (used by cancel and day/night swipes). */
+    fun dropCharge() {
+        charge?.let { bursts[it.slot].size = 0f }
+        charge = null
     }
 
     /** Finger up: bursts right under the finger, bigger the longer it was held. */
@@ -193,9 +211,40 @@ class TouchEffects {
         charge = null
     }
 
+    /** Begins tracking a day/night swipe in screen coordinates (`0..1` top-left). */
+    fun startDaySwipe(sx: Float, sy: Float) {
+        daySwipe = Point(sx, sy)
+    }
+
+    /** Advances day/night swipe tracking; triggers once per drag and drops any pending burst charge. */
+    fun moveDaySwipe(sx: Float, sy: Float) {
+        val start = daySwipe ?: return
+        val dx = sx - start.x
+        val dy = sy - start.y
+        if (abs(dx) < DAY_SWIPE_MIN && abs(dy) < DAY_SWIPE_MIN) return
+        val dir = if (abs(dx) >= abs(dy)) {
+            if (dx > 0f) 1f else -1f
+        } else {
+            // Screen y grows downward: down -> night (-1), up -> day (+1).
+            if (dy > 0f) -1f else 1f
+        }
+        swipeDay(dir)
+        daySwipe = null
+    }
+
+    /** Steps `timeTarget` toward day (`+1`) or night (`-1`) and drops the burst a tap would have fired. */
+    fun swipeDay(dir: Float) {
+        val step = if (dir > 0f) 1f else -1f
+        timeTarget = (timeTarget + step).coerceIn(-1f, 1f)
+        dropCharge()
+    }
+
+    fun endDaySwipe() {
+        daySwipe = null
+    }
+
     /** Live pointer down (`uTouch = (x, y, presence, 0)`). */
     fun pointerDown(p: Point, nowMs: Long) {
-        pointerSeen = true
         pointerActive = true
         pointerX = p.x
         pointerY = p.y
@@ -224,19 +273,18 @@ class TouchEffects {
         pointerY = p.y
     }
 
-    /** Live pointer up: eases presence smoothly back to 0 over [POINTER_FADE_SECONDS]. */
+    /** Live pointer up: fades presence smoothly to 0 over [POINTER_FADE_SECONDS] while keeping `age` counting. */
     fun pointerUp() {
         if (!pointerActive) return
         pointerActive = false
-        pointerAge = 0f
     }
 
-    /** Touch cancelled by the launcher/system gesture: leaves no spark or glow hanging. */
+    /** Touch cancelled by the launcher/system gesture: leaves no burst hanging, fades `uTouch.z`, keeps `timeOfDay`. */
     fun cancel() {
-        charge?.let { bursts[it.slot].size = 0f }
-        charge = null
+        dropCharge()
         lastWipe = null
-        clearPointer()
+        daySwipe = null
+        pointerUp()
     }
 
     /**
@@ -263,19 +311,29 @@ class TouchEffects {
             }
         }
 
-        if (pointerActive || pointerSeen) {
+        if (pointerActive || pointerDown > 0f) {
             pointerAge += dt
-            val targetPresence = if (pointerActive) 1f else 0f
-            val presenceRate = if (pointerActive) 18f else 5f
-            pointerDown += (targetPresence - pointerDown) * (1f - exp(-dt * presenceRate))
-            if (!pointerActive && pointerDown < 0.004f) {
-                pointerDown = 0f
+            if (pointerActive) {
+                pointerDown = 1f
+            } else {
+                pointerDown = max(0f, pointerDown - dt / POINTER_FADE_SECONDS)
             }
             val velDecay = exp(-dt * POINTER_VEL_DECAY)
             pointerVelX *= velDecay
             pointerVelY *= velDecay
-            if (!pointerActive && pointerAge > POINTER_FADE_SECONDS && pointerDown == 0f) {
-                clearPointer()
+            if (!pointerActive && pointerDown == 0f) {
+                pointerVelX = 0f
+                pointerVelY = 0f
+                pointerLastMs = 0L
+            }
+        }
+
+        val dayDiff = timeTarget - timeOfDay
+        if (abs(dayDiff) > 0f) {
+            val k = 1f - exp(-dt * DAY_EASE_RATE)
+            timeOfDay += dayDiff * k
+            if (abs(timeTarget - timeOfDay) < DAY_EPS) {
+                timeOfDay = timeTarget
             }
         }
 
@@ -327,8 +385,28 @@ class TouchEffects {
         outVel[1] = pointerVelY
     }
 
+    private fun weakestSlot(params: Params): Int {
+        for (i in bursts.indices) {
+            if (bursts[i].size <= 0f) return i
+        }
+        val activeCharge = charge
+        val totalLife = max(0f, params.burstRiseSec) + max(0.05f, params.burstLifeSec)
+        var best = 0
+        var bestScore = Float.MAX_VALUE
+        for (i in bursts.indices) {
+            if (activeCharge != null && activeCharge.slot == i) continue
+            val b = bursts[i]
+            val remaining = if (b.age < 0f) totalLife else max(0f, totalLife - b.age)
+            val score = b.size * (remaining / totalLife)
+            if (score < bestScore) {
+                bestScore = score
+                best = i
+            }
+        }
+        return best
+    }
+
     private fun clearPointer() {
-        pointerSeen = false
         pointerActive = false
         pointerX = 0f
         pointerY = 0f
@@ -378,10 +456,14 @@ class TouchEffects {
         const val DEFAULT_TOUCH_DEPTH = 0.5f
         const val MIDNIGHT_MINUTES = 5
 
-        const val POINTER_FADE_SECONDS = 3f
+        const val POINTER_FADE_SECONDS = 0.6f
         private const val POINTER_VEL_DECAY = 8f
         private const val POINTER_VEL_SMOOTH = 0.5f
         private const val MAX_POINTER_VEL = 10f
+
+        const val DAY_SWIPE_MIN = 0.06f
+        private const val DAY_EASE_RATE = 2.8f
+        private const val DAY_EPS = 0.002f
 
         val DEFAULT_PARAMS = Params()
 
@@ -523,6 +605,7 @@ class TouchInputQueue {
         burstDepth: Float,
         pointerDepth: Float,
         params: TouchEffects.Params,
+        dayNightEnabled: Boolean = false,
         preDrained: List<Event>? = null,
     ) {
         val batch = preDrained ?: drainBatch()
@@ -530,6 +613,9 @@ class TouchInputQueue {
         for (event in batch) {
             when (event) {
                 is Event.Down -> {
+                    if (dayNightEnabled) {
+                        effects.startDaySwipe(event.sx, event.sy)
+                    }
                     if (wipeEnabled) {
                         effects.wipeTo(
                             TouchEffects.touchToImage(
@@ -558,6 +644,7 @@ class TouchInputQueue {
                                 config,
                             ),
                             event.atMs,
+                            params,
                         )
                     }
                     if (pointerEnabled) {
@@ -577,6 +664,9 @@ class TouchInputQueue {
                     }
                 }
                 is Event.Move -> {
+                    if (dayNightEnabled) {
+                        effects.moveDaySwipe(event.sx, event.sy)
+                    }
                     if (wipeEnabled) {
                         effects.wipeTo(
                             TouchEffects.touchToImage(
@@ -623,6 +713,7 @@ class TouchInputQueue {
                     }
                 }
                 is Event.Up -> {
+                    effects.endDaySwipe()
                     effects.endWipe()
                     effects.releaseCharge(event.atMs, params)
                     effects.pointerUp()

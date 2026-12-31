@@ -83,6 +83,7 @@ class DepthWallpaperService : WallpaperService() {
         private var visibleSinceMs = 0L
         private var glFailed = false
 
+        private var lastActivePackId: String? = null
         private val touchEffects = TouchEffects()
         private val cybercityEffects = CybercityEffects()
         private val cybercityState = CybercityEffects.FrameState()
@@ -186,6 +187,7 @@ class DepthWallpaperService : WallpaperService() {
             super.onVisibilityChanged(visible)
             if (visible) {
                 verifyActiveAuthorization(forceCheck = false)
+                setTouchEventsEnabled(config.hasInteractiveTouch(currentMetadata()))
                 visibleSinceMs = SystemClock.elapsedRealtime()
                 lastGyroNanos = 0L
                 filteredGravitySeen = false
@@ -324,8 +326,18 @@ class DepthWallpaperService : WallpaperService() {
         override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
             if (!WallpaperStore.affectsWallpaper(key)) return
             if (key == WallpaperStore.KEY_SHADER_REVISION) {
-                renderer?.requestShaderReload()
-                renderThread?.requestRender()
+                val activeRenderer = renderer
+                if (activeRenderer != null) {
+                    activeRenderer.requestShaderReload()
+                    renderThread?.requestRender()
+                } else {
+                    val enableTouch = config.hasInteractiveTouch(
+                        ShaderSyncManager.activeMetadata(this@DepthWallpaperService),
+                    )
+                    mainHandler.post {
+                        if (!destroyed) setTouchEventsEnabled(enableTouch)
+                    }
+                }
                 return
             }
             val previousPack = packId
@@ -416,9 +428,14 @@ class DepthWallpaperService : WallpaperService() {
             val shaderChanged = activeRenderer.applyPendingShader()
             val packChanged = activeRenderer.applyPendingPack()
             if (packChanged) {
-                touchQueue.clear()
-                touchEffects.reset()
-                cybercityEffects.reset()
+                val loadedId = activeRenderer.currentPackId
+                // Keep paint, engine, lantern, and wipe state across surface recreation for the same pack.
+                if (loadedId != lastActivePackId) {
+                    touchQueue.clear()
+                    touchEffects.reset()
+                    cybercityEffects.reset()
+                    lastActivePackId = loadedId
+                }
             }
             val activeConfig = config
             val activeMeta = activeRenderer.shaderMetadata
@@ -456,6 +473,7 @@ class DepthWallpaperService : WallpaperService() {
                 burstDepth = activeConfig.floatValue("burstDepth", activeMeta, TouchEffects.FIREWORK_DEPTH),
                 pointerDepth = activeConfig.floatValue("touchDepth", activeMeta, TouchEffects.DEFAULT_TOUCH_DEPTH),
                 params = touchParams,
+                dayNightEnabled = activeConfig.hasDayNight,
                 preDrained = touchBatch,
             )
             if (touchEffects.update(dt, nowMs, touchParams)) {
@@ -505,6 +523,7 @@ class DepthWallpaperService : WallpaperService() {
                 clockHands = clockHands,
                 touch = touchBuffer,
                 touchVel = touchVelBuffer,
+                timeOfDay = touchEffects.timeOfDay,
                 cybercity = cybercityState,
             )
 

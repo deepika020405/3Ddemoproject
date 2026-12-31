@@ -93,6 +93,7 @@ import kotlinx.coroutines.delay
 import com.example.a3ddemoproject.wallpaper.DepthWallpaperService
 import com.example.a3ddemoproject.wallpaper.PackSyncManager
 import com.example.a3ddemoproject.wallpaper.ShaderSyncManager
+import com.example.a3ddemoproject.wallpaper.UnlockCodeManager
 import com.example.a3ddemoproject.wallpaper.WallpaperClearHelper
 import com.example.a3ddemoproject.wallpaper.WallpaperConfig
 import com.example.a3ddemoproject.wallpaper.WallpaperPack
@@ -600,6 +601,24 @@ private fun DepthWallpaperApp(
 
     var selectedPackId by remember { mutableStateOf(store.selectedPackId) }
     var isAuradepthLive by remember { mutableStateOf(false) }
+    // Refresh unlocked custom wallpapers on every app launch/resume (not behind the 30-min sync throttle),
+    // so deleting/revoking a code in /admin removes it from My wallpapers right away.
+    var lastUnlockedCheckMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(resumeCheckTick) {
+        val nowMs = System.currentTimeMillis()
+        if (lastUnlockedCheckMs > 0L && nowMs - lastUnlockedCheckMs < 15_000L) return@LaunchedEffect
+        lastUnlockedCheckMs = nowMs
+        UnlockCodeManager.refreshUnlockedPacks(context)
+        // Always sync UI state from manifest after refresh, even if UpdateCheckWorker removed the pack first.
+        val refreshed = withContext(Dispatchers.IO) {
+            WallpaperPacks.invalidateCache()
+            WallpaperPacks.all(context)
+        }
+        if (refreshed != packs) {
+            packs = refreshed
+        }
+    }
+
     LaunchedEffect(resumeCheckTick, openPackId) {
         val activeNow = withContext(Dispatchers.IO) {
             WallpaperClearHelper.isAuradepthActive(context)

@@ -143,8 +143,16 @@ object UnlockCodeManager {
     }
 
     /**
+     * True only when the server explicitly says this unlock code no longer exists (`404`)
+     * or was revoked (`410`). Never removes a pack on offline, 5xx, 429, 403, or 400 errors.
+     */
+    fun shouldRemoveOnRefreshError(httpCode: Int, body: String?): Boolean =
+        httpCode == 404 || httpCode == 410
+
+    /**
      * Re-checks every saved `source = "code"` wallpaper with the website so tuning updates
-     * reach the customer automatically. Any failure leaves the downloaded wallpaper untouched.
+     * and admin deletions/revocations reach the customer automatically.
+     * Transient errors (offline, 5xx, 429, 403) always leave the downloaded wallpaper untouched.
      */
     suspend fun refreshUnlockedPacks(
         context: Context,
@@ -162,15 +170,26 @@ object UnlockCodeManager {
         var anyChanged = false
         for (entry in unlocked) {
             val code = entry.unlockCode ?: continue
-            val outcome = postUnlock(normalizedBase, code, deviceId)
-            if (outcome !is HttpOutcome.Success) {
-                // Never delete or alter a paid wallpaper on refresh errors.
-                continue
-            }
-            val parsed = parseSuccessResponse(outcome.body) ?: continue
-            val (ok, changed) = PackSyncManager.installOrUpdateUnlockedPack(appContext, parsed.remotePack)
-            if (ok && changed) {
-                anyChanged = true
+            when (val outcome = postUnlock(normalizedBase, code, deviceId)) {
+                is HttpOutcome.Success -> {
+                    val parsed = parseSuccessResponse(outcome.body) ?: continue
+                    val (ok, changed) = PackSyncManager.installOrUpdateUnlockedPack(appContext, parsed.remotePack)
+                    if (ok && changed) {
+                        anyChanged = true
+                    }
+                }
+                is HttpOutcome.HttpError -> {
+                    val mapped = mapErrorResponse(outcome.code, outcome.body)
+                    runCatching {
+                        Log.i(TAG, "refresh ${entry.id}: HTTP ${outcome.code} reason=${mapped.reason}")
+                    }
+                    if (shouldRemoveOnRefreshError(outcome.code, outcome.body)) {
+                        if (PackSyncManager.removeUnlockedPack(appContext, entry.id)) {
+                            anyChanged = true
+                        }
+                    }
+                }
+                is HttpOutcome.Offline -> continue
             }
         }
         anyChanged
