@@ -263,11 +263,65 @@ begin
 end;
 $$;
 
+create or replace function public.sign_out_device_for_user(
+    p_device_id text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_user_id uuid := auth.uid();
+    v_was_primary boolean := false;
+    v_next_primary_id uuid;
+begin
+    if v_user_id is null then
+        raise exception 'Not authenticated';
+    end if;
+
+    if p_device_id is null or length(trim(p_device_id)) = 0 then
+        return jsonb_build_object('removed', false);
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext(v_user_id::text));
+
+    select is_primary into v_was_primary
+    from public.user_devices
+    where user_id = v_user_id
+      and device_id = trim(p_device_id);
+
+    delete from public.user_devices
+    where user_id = v_user_id
+      and device_id = trim(p_device_id);
+
+    -- If the primary phone signed out, promote the oldest remaining phone so the user isn't locked out.
+    if coalesce(v_was_primary, false) then
+        select id into v_next_primary_id
+        from public.user_devices
+        where user_id = v_user_id
+        order by created_at asc, id asc
+        limit 1;
+
+        if v_next_primary_id is not null then
+            update public.user_devices
+            set is_primary = true
+            where id = v_next_primary_id;
+        end if;
+    end if;
+
+    return jsonb_build_object('removed', v_was_primary is not null);
+end;
+$$;
+
 revoke all on function public.register_device_for_user(text, text, text) from public;
 grant execute on function public.register_device_for_user(text, text, text) to authenticated;
 
 revoke all on function public.remove_device_for_user(text, uuid) from public;
 grant execute on function public.remove_device_for_user(text, uuid) to authenticated;
+
+revoke all on function public.sign_out_device_for_user(text) from public;
+grant execute on function public.sign_out_device_for_user(text) to authenticated;
 
 grant usage on schema public to authenticated;
 revoke delete on table public.user_devices from authenticated;

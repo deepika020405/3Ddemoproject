@@ -659,6 +659,7 @@ private fun DepthWallpaperApp(
 
     fun handleSignOut() {
         val toSignOut = currentSession
+        val currentDeviceId = authStore.deviceId()
         activeTabName = MainTab.WALLPAPERS.name
         showPollsScreen = false
         showRedeemCodeScreen = false
@@ -666,7 +667,7 @@ private fun DepthWallpaperApp(
         session = null
         scope.launch(Dispatchers.IO) {
             WallpaperClearHelper.clearIfAuradepth(context)
-            authClient.signOut(toSignOut)
+            authClient.signOut(toSignOut, currentDeviceId)
         }
     }
 

@@ -40,8 +40,8 @@ android {
         applicationId = "com.example.a3ddemoproject"
         minSdk = 24
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.2.5"
+        versionCode = 19
+        versionName = "1.2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

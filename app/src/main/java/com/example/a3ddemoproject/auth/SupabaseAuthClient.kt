@@ -446,8 +446,22 @@ class SupabaseAuthClient(
         completeDeviceRegistration(refreshed, deviceId, deviceName, eventType = "session_resume")
     }
 
-    suspend fun signOut(session: AuthSession) = withContext(Dispatchers.IO) {
+    suspend fun signOut(
+        session: AuthSession,
+        deviceId: String? = null,
+    ) = withContext(Dispatchers.IO) {
         if (!isConfigured() || session.accessToken.isBlank()) return@withContext
+        // Free this phone's slot in user_devices before revoking the JWT (best-effort).
+        val cleanDeviceId = deviceId?.trim().orEmpty()
+        if (cleanDeviceId.isNotEmpty()) {
+            runCatching {
+                postJson(
+                    path = "/rest/v1/rpc/sign_out_device_for_user",
+                    body = JSONObject().apply { put("p_device_id", cleanDeviceId) },
+                    bearerToken = session.accessToken,
+                )
+            }
+        }
         postJson(
             path = "/auth/v1/logout",
             body = JSONObject(),
